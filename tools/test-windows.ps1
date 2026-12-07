@@ -29,7 +29,15 @@ if ($LASTEXITCODE -ne 0) { throw 'QEMU version check failed.' }
 $vboxVersion = & $vboxPath --version
 if ($LASTEXITCODE -ne 0) { throw 'VirtualBox version check failed.' }
 
-$qemuArgs = @('--qemu', $qemuPath, '--ovmf', $ovmfPath, '--iso', $isoPath, '--output', (Join-Path $output 'qemu'))
+$external = Join-Path $output 'zhost.elf'
+$seed = Join-Path $output 'program-data.raw'
+& $python.Source (Join-Path $PSScriptRoot 'make_user_elf.py') --hex (Join-Path $project 'examples/hello.hex') $external
+if ($LASTEXITCODE -ne 0) { throw 'The external example build failed.' }
+& $python.Source (Join-Path $PSScriptRoot 'make_data_disk.py') $seed --file "projects/zhost.elf=$external"
+if ($LASTEXITCODE -ne 0) { throw 'The example data image could not be created.' }
+$seedHash = (Get-FileHash -LiteralPath $seed -Algorithm SHA256).Hash
+
+$qemuArgs = @('--qemu', $qemuPath, '--ovmf', $ovmfPath, '--iso', $isoPath, '--output', (Join-Path $output 'qemu'), '--program-data', $seed)
 if ($bootPath) { $qemuArgs += @('--boot-disk', $bootPath) }
 & $python.Source (Join-Path $PSScriptRoot 'smoke.py') @qemuArgs
 if ($LASTEXITCODE -ne 0) { throw 'The QEMU smoke suite failed.' }
@@ -40,12 +48,12 @@ function Invoke-VirtualBoxCheck($Mode, $Media) {
     $vmFolder = Join-Path $vmRoot $vmName
     $created = $false
     try {
-        $mediaArgs = if ($Mode -eq 'iso') { @('-Iso', $Media) } else { @('-BootDisk', $Media) }
+        $mediaArgs = if ($Mode -eq 'iso') { @('-Iso', $Media, '-DataImage', $seed) } else { @('-BootDisk', $Media) }
         powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'virtualbox.ps1') `
             @mediaArgs -Name $vmName -BaseFolder $vmRoot -VBoxManage $vboxPath
         if ($LASTEXITCODE -ne 0) { throw "Setup failed for $vmName." }
         $created = $true
-        [string[]]$testArgs = if ($Mode -eq 'iso') { @('--data-vdi', (Join-Path $vmFolder 'rustic-data.vdi')) } else { @('--boot-only') }
+        [string[]]$testArgs = if ($Mode -eq 'iso') { @('--data-vdi', (Join-Path $vmFolder 'rustic-data.vdi'), '--external-program') } else { @('--boot-only') }
         $logFolder = if ($Mode -eq 'iso') { 'virtualbox' } else { 'virtualbox-disk' }
         & $python.Source (Join-Path $PSScriptRoot 'vbox_smoke.py') --vbox $vboxPath --vm $vmName `
             @testArgs --output (Join-Path $output $logFolder)
@@ -68,6 +76,9 @@ $finalHash = (Get-FileHash -LiteralPath $isoPath -Algorithm SHA256).Hash.ToLower
 if ($finalHash -ne $isoHash) { throw 'The ISO changed while tests were running.' }
 if ($bootPath -and (Get-FileHash -LiteralPath $bootPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $diskHash) {
     throw 'The raw boot disk changed while tests were running.'
+}
+if ((Get-FileHash -LiteralPath $seed -Algorithm SHA256).Hash -ne $seedHash) {
+    throw 'The reusable program data image changed during testing.'
 }
 $evidence = Join-Path $output 'passed.json'
 [ordered]@{ iso = $isoPath; sha256 = $isoHash; qemu = $qemuVersion; virtualbox = $vboxVersion;

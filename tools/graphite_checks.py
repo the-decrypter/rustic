@@ -62,7 +62,7 @@ def boot(vm, persistent=True):
     return foreground
 
 
-def verify_creation(vm, output, persistent=True):
+def verify_creation(vm, output, persistent=True, external_program=False):
     foreground = boot(vm, persistent)
     start = vm.screenshot(output / "graphite-files.png")
     png_size(start)
@@ -109,6 +109,10 @@ def verify_creation(vm, output, persistent=True):
     verify_transfers(vm)
     vm.key("f1")
     vm.serial.expect("graphite: focused Terminal")
+    if external_program:
+        vm.type_fast("exec projects/zhost.elf\n")
+        vm.serial.expect("hello from Windows")
+        vm.serial.expect("user exit code 45")
     vm.type_text("helx")
     vm.key("backspace")
     vm.type_text("p")

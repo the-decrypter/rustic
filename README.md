@@ -4,10 +4,10 @@ Rustic is an independent x86-64 UEFI operating system project. Graphite runs a n
 
 ## Run on Windows with Oracle VirtualBox
 
-Download the ISO and `setup-rustic-virtualbox.ps1` from the [Graphite v0.25.0 release](https://github.com/the-decrypter/rustic/releases/tag/v0.25.0). Save them in the same folder and run this command from PowerShell on a Windows PC with VirtualBox installed. Omit `-Start` to configure the VM without opening it.
+Download the ISO and `setup-rustic-virtualbox.ps1` from the [Graphite v0.26.0 release](https://github.com/the-decrypter/rustic/releases/tag/v0.26.0). Save them in the same folder and run this command from PowerShell on a Windows PC with VirtualBox installed. Omit `-Start` to configure the VM without opening it.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-rustic-virtualbox.ps1 -Iso .\rustic-graphite-v0.25.0-x86_64.iso -Start
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-rustic-virtualbox.ps1 -Iso .\rustic-graphite-v0.26.0-x86_64.iso -Start
 ```
 
 The script creates `Rustic Graphite` with 256 MiB RAM, 64-bit EFI, VBoxSVGA, a PS/2 keyboard and mouse, and an IDE controller. It attaches the ISO as the secondary master DVD and creates a small Rustic VDI on the primary master port. The VDI keeps saved files across boots. Use `-SessionOnly` to boot without it or `-Name` to create another VM alongside an existing one. [Oracle VirtualBox VM configuration](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/working-with-vms.html)
@@ -17,7 +17,7 @@ For manual setup, create an `Other/Unknown (64-bit)` VM with EFI enabled, VBoxSV
 To boot from a virtual hard disk, extract the release’s boot image archive next to the setup script. The script converts the raw GPT image to a boot VDI and attaches it separately from the writable Rustic data VDI. No virtual DVD is needed.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-rustic-virtualbox.ps1 -BootDisk .\rustic-graphite-v0.25.0-boot.img -Name 'Rustic Disk Boot' -Start
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-rustic-virtualbox.ps1 -BootDisk .\rustic-graphite-v0.26.0-boot.img -Name 'Rustic Disk Boot' -Start
 ```
 
 ## Use Graphite
@@ -64,6 +64,18 @@ cargo build --locked --release --target x86_64-unknown-uefi
 python -m pip install -r tools/requirements.txt
 python tools/make_iso.py target/x86_64-unknown-uefi/release/rustic-boot.efi build/rustic-graphite-x86_64.iso
 ```
+
+## Run a program built on Windows
+
+From the unpacked source, use the host packager to make an ELF from the included x86-64 example. Then make a fresh Rustic data image and start a separate VM using a VDI copy of that image.
+
+```powershell
+py .\tools\make_user_elf.py --hex .\examples\hello.hex .\hello.elf
+py .\tools\make_data_disk.py .\program-data.raw --file "projects/hello.elf=.\hello.elf"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\virtualbox.ps1 -Iso .\rustic-graphite-v0.26.0-x86_64.iso -DataImage .\program-data.raw -Name 'Rustic Programs' -Start
+```
+
+In the guest, open `projects/hello.elf` from Files or run `exec projects/hello.elf` in Terminal. It prints `hello from Windows` and exits with code 45. To package your own code, pass a flat x86-64 binary to `make_user_elf.py` without `--hex`. The packager accepts an entry offset and optional initial data. See the handoff for the address layout and syscall ABI. A complete ELF file must fit in 480 bytes. The data image tool accepts repeated `--file` arguments and creates directories for their destination paths. Both tools require a new output file.
 
 ## Test
 

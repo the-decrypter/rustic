@@ -1,6 +1,6 @@
 # Rustic Graphite handoff
 
-Graphite v0.25.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, interrupt-driven input, an ELF loader with read-only file access, and a bounded background user task queue.
+Graphite v0.26.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, interrupt-driven input, an ELF loader with read-only file access, and a bounded background user task queue.
 
 ## Implementation
 
@@ -46,6 +46,8 @@ Call 10 reads the current process's launch text. Put a writable destination addr
 
 The VDI or raw data image is dedicated to Rustic. The IDE driver checks sector zero for the Rustic marker before issuing writes. The volume alternates between two checksummed snapshots and flushes data before publishing the new snapshot header. If the newest snapshot has damaged data, the prior valid one is used. If both fail validation, the disk is left intact and Files uses session storage. The snapshot format is specific to this development build.
 
+`tools/make_user_elf.py` packages flat x86-64 code for these addresses outside the kernel build. `tools/make_data_disk.py --file` inserts host files into the first valid snapshot of a fresh raw image alongside the usual starter files. VirtualBox setup accepts the image with `-DataImage` and converts it to a separate writable VDI. An empty invocation of the data tool still creates an unseeded disk.
+
 ## Verification
 
 The ISO was built on Windows with Rust 1.100.1 using `tools/build-windows.ps1`. Both QEMU 10.2.0 with OVMF and Oracle VirtualBox 7.2.22 ran on the same Windows host with 256 MiB of guest RAM. QEMU used a 1280 × 800 framebuffer. VirtualBox used 1024 × 768 with VBoxSVGA.
@@ -67,6 +69,8 @@ Both suites stop a process after it stages a file, then run it to completion and
 Both suites update a file from the foreground and launch two background programs that stage changes to the same revision. They require one commit and one conflict, then check the persisted contents after reboot.
 
 Both suites launch the stored argument sample in the foreground and background with distinct text, reject an invalid destination within the sample, and run again with no text to check that a reused task slot starts empty.
+
+The combined Windows gate builds the external example from `examples/hello.hex`, seeds a new raw data image, and runs that stored ELF on both hypervisors. It checks the expected output, exit status, and unchanged input image digest after tests.
 
 The Windows gate also tests booting from a GPT disk without a DVD when given a boot image. The QEMU check reopens a file from the separate Rustic data disk. The VirtualBox check converts the raw boot image to a VDI, boots it, and opens a folder in Files with a separate data VDI attached. The boot image has primary and backup GPT tables and a FAT32 EFI system partition. [UEFI media access specification](https://uefi.org/specs/UEFI/2.11/13_Protocols_Media_Access.html)
 

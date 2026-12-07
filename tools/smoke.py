@@ -54,7 +54,7 @@ class Guest:
         time.sleep(0.10)
 
     def type_fast(self, text):
-        names = {" ": "spc", ".": "dot", "\n": "ret"}
+        names = {" ": "spc", ".": "dot", "/": "slash", "\n": "ret"}
         for offset in range(0, len(text), 6):
             events = [
                 {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": names.get(char, char)}}}
@@ -149,14 +149,19 @@ def main():
     parser.add_argument("--ovmf", type=Path, required=True)
     parser.add_argument("--iso", type=Path, required=True)
     parser.add_argument("--boot-disk", type=Path)
+    parser.add_argument("--program-data", type=Path)
     parser.add_argument("--output", type=Path, default=Path("build/smoke"))
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     disk = output / "test-data.raw"
-    create_data_disk(disk)
+    if args.program_data:
+        with disk.open("xb") as image:
+            image.write(args.program_data.read_bytes())
+    else:
+        create_data_disk(disk)
     with running(args, output / "first-boot", disk) as vm:
-        width, height = verify_creation(vm, output)
+        width, height = verify_creation(vm, output, external_program=bool(args.program_data))
         verify_pointer(vm, width, height, output)
     verify_snapshot(disk)
     with running(args, output / "second-boot", disk) as vm:

@@ -1,0 +1,10 @@
+# x86-64 native Rustic program using int 0x80.
+b8 02 00 00 00         # mov eax, 2                   ; write text
+48 8d 0d 15 00 00 00   # lea rcx, [rip + message]
+ba 12 00 00 00         # mov edx, 18
+cd 80                  # int 0x80
+b9 2d 00 00 00         # mov ecx, 45                  ; exit status
+b8 01 00 00 00         # mov eax, 1                   ; exit
+cd 80                  # int 0x80
+0f 0b                  # ud2
+68 65 6c 6c 6f 20 66 72 6f 6d 20 57 69 6e 64 6f 77 73  # message

@@ -5,11 +5,26 @@ param(
     [string]$Name = 'Rustic Graphite',
     [string]$BaseFolder,
     [string]$VBoxManage,
+    [string]$DataImage,
     [switch]$Start,
     [switch]$SessionOnly
 )
 
 $ErrorActionPreference = 'Stop'
+if ($DataImage -and $SessionOnly) { throw 'Choose either -DataImage or -SessionOnly.' }
+$dataPath = if ($DataImage) {
+    $image = Get-Item -LiteralPath $DataImage
+    $header = [Text.Encoding]::ASCII.GetBytes('RUSTIC-DATA-IDE-V1')
+    $buffer = New-Object byte[] $header.Length
+    $stream = [IO.File]::OpenRead($image.FullName)
+    try {
+        if ($stream.Length -ne 4MB -or $stream.Read($buffer, 0, $buffer.Length) -ne $buffer.Length -or
+            [Text.Encoding]::ASCII.GetString($buffer) -cne 'RUSTIC-DATA-IDE-V1') {
+            throw 'Choose a raw Rustic data image created by make_data_disk.py.'
+        }
+    } finally { $stream.Dispose() }
+    $image.FullName
+}
 $bootPath = if ($Iso) { (Resolve-Path -LiteralPath $Iso).Path } else { (Resolve-Path -LiteralPath $BootDisk).Path }
 $bootOrder = if ($Iso) { 'dvd' } else { 'disk' }
 if (!$BaseFolder) { $BaseFolder = Join-Path (Split-Path -Parent $bootPath) 'Rustic VMs' }
@@ -52,16 +67,20 @@ if ($Iso) {
 }
 
 if (!$SessionOnly) {
-    $raw = Join-Path $vmFolder 'rustic-data.raw'
     $vdi = Join-Path $vmFolder 'rustic-data.vdi'
-    $stream = [IO.File]::Open($raw, [IO.FileMode]::CreateNew)
-    try {
-        $header = [Text.Encoding]::ASCII.GetBytes('RUSTIC-DATA-IDE-V1')
-        $stream.SetLength(4MB)
-        $stream.Write($header, 0, $header.Length)
-    } finally { $stream.Dispose() }
-    Invoke-VBox convertfromraw $raw $vdi --format VDI
-    Remove-Item -LiteralPath $raw
+    if ($dataPath) {
+        Invoke-VBox convertfromraw $dataPath $vdi --format VDI
+    } else {
+        $raw = Join-Path $vmFolder 'rustic-data.raw'
+        $stream = [IO.File]::Open($raw, [IO.FileMode]::CreateNew)
+        try {
+            $header = [Text.Encoding]::ASCII.GetBytes('RUSTIC-DATA-IDE-V1')
+            $stream.SetLength(4MB)
+            $stream.Write($header, 0, $header.Length)
+        } finally { $stream.Dispose() }
+        Invoke-VBox convertfromraw $raw $vdi --format VDI
+        Remove-Item -LiteralPath $raw
+    }
     Invoke-VBox storageattach $Name --storagectl IDE --port 0 --device 0 --type hdd --medium $vdi
 }
 

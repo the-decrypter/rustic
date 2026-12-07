@@ -14,6 +14,7 @@ KEYS = {char: (code,) for row, first in (("qwertyuiop", 0x10), ("asdfghjkl", 0x1
 KEYS.update({f"f{i}": (0x3a + i,) for i in range(1, 8)})
 KEYS.update({char: (code,) for code, char in enumerate("1234567890", 0x02)})
 KEYS[";"] = (0x27,)
+KEYS["/"] = (0x35,)
 KEYS.update({"ret": (0x1c,), "esc": (0x01,), "backspace": (0x0e,), "ctrl": (0x1d,),
              "shift": (0x2a,), " ": (0x39,), ".": (0x34,), "down": (0xe0, 0x50), "up": (0xe0, 0x48),
              "delete": (0xe0, 0x53)})
@@ -95,6 +96,7 @@ def main():
     checks.add_argument("--data-vdi", type=Path)
     checks.add_argument("--boot-only", action="store_true")
     parser.add_argument("--output", type=Path, default=Path("build/vbox-smoke"))
+    parser.add_argument("--external-program", action="store_true")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -108,7 +110,7 @@ def main():
         print("Passed VirtualBox GPT hard-disk boot with the separate Rustic data disk")
         return
     with vm.running(output / "serial-first.log"):
-        width, height = verify_creation(vm, output)
+        width, height = verify_creation(vm, output, external_program=args.external_program)
         verify_pointer(vm, width, height, output)
     with vm.running(output / "serial-reopen.log"):
         verify_reopen(vm, output)

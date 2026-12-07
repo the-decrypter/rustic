@@ -113,6 +113,11 @@ def verify_creation(vm, output, persistent=True, external_program=False):
         vm.type_fast("exec projects/zhost.elf\n")
         vm.serial.expect("hello from Windows")
         vm.serial.expect("user exit code 45")
+        for command, expected in (("disk", "data disk 8192 sectors"),
+                                  ("disk 8191", "sector 8191 checksum 0x89b143a5"),
+                                  ("disk 8192", "sector 8192 outside the data disk")):
+            vm.type_fast(command + "\n")
+            vm.serial.expect(expected)
     vm.type_text("helx")
     vm.key("backspace")
     vm.type_text("p")

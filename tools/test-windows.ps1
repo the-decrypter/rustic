@@ -35,6 +35,12 @@ $seed = Join-Path $output 'program-data.raw'
 if ($LASTEXITCODE -ne 0) { throw 'The external example build failed.' }
 & $python.Source (Join-Path $PSScriptRoot 'make_data_disk.py') $seed --file "projects/zhost.elf=$external"
 if ($LASTEXITCODE -ne 0) { throw 'The example data image could not be created.' }
+$marker = [Text.Encoding]::ASCII.GetBytes('rustic high sector')
+$stream = [IO.File]::OpenWrite($seed)
+try {
+    $stream.Position = 8191 * 512
+    $stream.Write($marker, 0, $marker.Length)
+} finally { $stream.Dispose() }
 $seedHash = (Get-FileHash -LiteralPath $seed -Algorithm SHA256).Hash
 
 $qemuArgs = @('--qemu', $qemuPath, '--ovmf', $ovmfPath, '--iso', $isoPath, '--output', (Join-Path $output 'qemu'), '--program-data', $seed)

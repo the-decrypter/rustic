@@ -8,15 +8,47 @@ pub const DISK_MAGIC: &[u8; 24] = b"RUSTIC-DATA-IDE-V1\0\0\0\0\0\0";
 const DATA: u16 = 0x1f0;
 const STATUS: u16 = 0x1f7;
 const ALT_STATUS: u16 = 0x3f6;
+const LBA28_SECTORS: u32 = 1 << 28;
 
 /// The primary IDE master is used only when sector zero identifies a Rustic data disk.
-pub struct Disk;
+pub struct Disk {
+    sectors: u32,
+}
 
 impl Disk {
     pub fn probe() -> Option<Self> {
-        let disk = Self;
+        let disk = Self {
+            sectors: Self::identify()?,
+        };
         let mut sector = [0; SECTOR];
         (disk.read(0, &mut sector) && &sector[..DISK_MAGIC.len()] == DISK_MAGIC).then_some(disk)
+    }
+
+    pub fn capacity(&self) -> u32 {
+        self.sectors
+    }
+
+    fn identify() -> Option<u32> {
+        out(DATA + 6, 0xa0);
+        Self::delay();
+        if !Self::idle() {
+            return None;
+        }
+        for register in 2..=5 {
+            out(DATA + register, 0);
+        }
+        out(STATUS, 0xec);
+        Self::delay();
+        if !Self::ready(true) {
+            return None;
+        }
+        let mut identity = [0; SECTOR];
+        Self::read_sector_bytes(&mut identity);
+        Self::delay();
+        let features = u16::from_le_bytes([identity[98], identity[99]]);
+        let sectors = u32::from_le_bytes(identity[120..124].try_into().ok()?);
+        (Self::ready(false) && features & (1 << 9) != 0 && sectors != 0)
+            .then_some(sectors.min(LBA28_SECTORS))
     }
 
     fn delay() {
@@ -44,40 +76,52 @@ impl Disk {
         false
     }
 
-    fn begin(sector: u8, command: u8) -> bool {
-        out(DATA + 6, 0xe0);
-        Self::delay();
+    fn idle() -> bool {
         // The previous command's error bit can persist until the next command starts.
-        if !(0..100_000).any(|_| {
+        (0..100_000).any(|_| {
             let status = input(STATUS);
             status != 0 && status != 0xff && status & 0x88 == 0
-        }) {
+        })
+    }
+
+    fn begin(&self, sector: u32, command: u8) -> bool {
+        if sector >= self.sectors {
             return false;
         }
+        out(DATA + 6, 0xe0 | (sector >> 24) as u8);
+        Self::delay();
+        if !Self::idle() {
+            return false;
+        }
+        let address = sector.to_le_bytes();
         out(DATA + 2, 1);
-        out(DATA + 3, sector);
-        out(DATA + 4, 0);
-        out(DATA + 5, 0);
+        out(DATA + 3, address[0]);
+        out(DATA + 4, address[1]);
+        out(DATA + 5, address[2]);
         out(STATUS, command);
         Self::delay();
         Self::ready(true)
     }
 
-    pub fn read(&self, sector: u8, bytes: &mut [u8; SECTOR]) -> bool {
-        if !Self::begin(sector, 0x20) {
-            return false;
-        }
+    fn read_sector_bytes(bytes: &mut [u8; SECTOR]) {
         for chunk in bytes.chunks_exact_mut(2) {
             let word: u16;
             unsafe { asm!("in ax, dx", in("dx") DATA, out("ax") word, options(nomem, nostack)) };
             chunk.copy_from_slice(&word.to_le_bytes());
         }
+    }
+
+    pub fn read(&self, sector: u32, bytes: &mut [u8; SECTOR]) -> bool {
+        if !self.begin(sector, 0x20) {
+            return false;
+        }
+        Self::read_sector_bytes(bytes);
         Self::delay();
         Self::ready(false)
     }
 
-    pub fn write(&self, sector: u8, bytes: &[u8; SECTOR]) -> bool {
-        if sector == 0 || !Self::begin(sector, 0x30) {
+    pub fn write(&self, sector: u32, bytes: &[u8; SECTOR]) -> bool {
+        if sector == 0 || !self.begin(sector, 0x30) {
             return false;
         }
         for chunk in bytes.chunks_exact(2) {

@@ -9,6 +9,7 @@ use crate::irq_input;
 use crate::machine::{self, Event, Input, Key};
 use crate::memory::FramePool;
 use crate::paging;
+use crate::storage::Storage;
 use crate::storage::{Entry, FILE_BYTES, ROOT};
 use crate::user;
 use crate::windows::App;
@@ -251,6 +252,7 @@ impl Shell {
                     "" => {}
                     "help" => {
                         self.record(format_args!("help about memory uptime input clear"));
+                        self.record(format_args!("disk [sector]"));
                         self.record(format_args!("run guard limit sample exec bg jobs"));
                         self.record(format_args!("tasks  stop <slot>"));
                         self.record(format_args!("f1 terminal  f2 files"));
@@ -280,6 +282,10 @@ impl Shell {
                         self.record(format_args!("timer ticks {ticks}"));
                     }
                     "uptime" => self.record(format_args!("interrupt timer unavailable")),
+                    "disk" => self.report_disk(&files.storage, ""),
+                    command if command.starts_with("disk ") => {
+                        self.report_disk(&files.storage, command[5..].trim())
+                    }
                     "run" | "guard" | "limit" => self.run_user(input.trim(), files),
                     "sample" => {
                         self.write_sample(files, "demo.elf", user::disk_image(), b"welcome.txt")
@@ -342,6 +348,28 @@ impl Shell {
         };
         let outcome = user::run(program, &files.storage, b"");
         self.report_user(outcome, files);
+    }
+
+    fn report_disk(&mut self, storage: &Storage, sector: &str) {
+        let Some(capacity) = storage.disk_capacity() else {
+            self.record(format_args!("data disk unavailable"));
+            return;
+        };
+        if sector.is_empty() {
+            self.record(format_args!("data disk {capacity} sectors"));
+            return;
+        }
+        let Ok(lba) = sector.parse::<u32>() else {
+            self.record(format_args!("disk [sector]"));
+            return;
+        };
+        if lba >= capacity {
+            self.record(format_args!("sector {lba} outside the data disk"));
+        } else if let Some(hash) = storage.sector_checksum(lba) {
+            self.record(format_args!("sector {lba} checksum {hash:#010x}"));
+        } else {
+            self.record(format_args!("sector {lba} read failed"));
+        }
     }
 
     fn write_sample(&mut self, files: &mut Files, name: &str, code: &[u8], data: &[u8]) {

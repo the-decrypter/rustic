@@ -6,7 +6,7 @@ pub(crate) const NAME: usize = 24;
 pub const FILE_BYTES: usize = SECTOR - 8 - NAME;
 pub type Id = usize;
 pub const ROOT: Id = 0;
-const BANKS: [u8; 2] = [1, (ENTRIES + 2) as u8];
+const BANKS: [u32; 2] = [1, (ENTRIES + 2) as u32];
 const SNAPSHOT_MAGIC: &[u8; 8] = b"RUSTVOL1";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -192,7 +192,7 @@ impl Storage {
         storage
     }
 
-    fn read_bank(disk: &Disk, bank: u8) -> Option<([Entry; ENTRIES], u64)> {
+    fn read_bank(disk: &Disk, bank: u32) -> Option<([Entry; ENTRIES], u64)> {
         let mut sector = [0; SECTOR];
         if !disk.read(bank, &mut sector) || &sector[..8] != SNAPSHOT_MAGIC {
             return None;
@@ -202,7 +202,7 @@ impl Storage {
         let mut hash = checksum(0x811c9dc5, &sequence.to_le_bytes());
         let mut entries = [Entry::EMPTY; ENTRIES];
         for (index, entry) in entries.iter_mut().enumerate() {
-            if !disk.read(bank + 1 + index as u8, &mut sector) {
+            if !disk.read(bank + 1 + index as u32, &mut sector) {
                 return None;
             }
             hash = checksum(hash, &sector);
@@ -245,6 +245,18 @@ impl Storage {
         self.disk.is_some()
     }
 
+    pub fn disk_capacity(&self) -> Option<u32> {
+        self.disk.as_ref().map(Disk::capacity)
+    }
+
+    pub fn sector_checksum(&self, lba: u32) -> Option<u32> {
+        let mut sector = [0; SECTOR];
+        self.disk
+            .as_ref()?
+            .read(lba, &mut sector)
+            .then(|| checksum(0x811c9dc5, &sector))
+    }
+
     /// Write a fresh snapshot to the inactive bank and publish its header last.
     fn save(&mut self) -> Result<(), &'static [u8]> {
         let Some(disk) = &self.disk else {
@@ -263,7 +275,7 @@ impl Storage {
         for (index, entry) in self.entries.iter().enumerate() {
             let sector = entry.encode();
             hash = checksum(hash, &sector);
-            if !disk.write(bank + 1 + index as u8, &sector) {
+            if !disk.write(bank + 1 + index as u32, &sector) {
                 return Err(b"disk write failed");
             }
         }

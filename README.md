@@ -4,10 +4,10 @@ Rustic is an independent x86-64 UEFI operating system project. Graphite runs a n
 
 ## Run on Windows with Oracle VirtualBox
 
-Download the ISO and `setup-rustic-virtualbox.ps1` from the [Graphite v0.26.0 release](https://github.com/the-decrypter/rustic/releases/tag/v0.26.0). Save them in the same folder and run this command from PowerShell on a Windows PC with VirtualBox installed. Omit `-Start` to configure the VM without opening it.
+Download the ISO and `setup-rustic-virtualbox.ps1` from the [Graphite v0.27.0 release](https://github.com/the-decrypter/rustic/releases/tag/v0.27.0). Save them in the same folder and run this command from PowerShell on a Windows PC with VirtualBox installed. Omit `-Start` to configure the VM without opening it.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-rustic-virtualbox.ps1 -Iso .\rustic-graphite-v0.26.0-x86_64.iso -Start
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-rustic-virtualbox.ps1 -Iso .\rustic-graphite-v0.27.0-x86_64.iso -Start
 ```
 
 The script creates `Rustic Graphite` with 256 MiB RAM, 64-bit EFI, VBoxSVGA, a PS/2 keyboard and mouse, and an IDE controller. It attaches the ISO as the secondary master DVD and creates a small Rustic VDI on the primary master port. The VDI keeps saved files across boots. Use `-SessionOnly` to boot without it or `-Name` to create another VM alongside an existing one. [Oracle VirtualBox VM configuration](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/working-with-vms.html)
@@ -17,7 +17,7 @@ For manual setup, create an `Other/Unknown (64-bit)` VM with EFI enabled, VBoxSV
 To boot from a virtual hard disk, extract the release’s boot image archive next to the setup script. The script converts the raw GPT image to a boot VDI and attaches it separately from the writable Rustic data VDI. No virtual DVD is needed.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-rustic-virtualbox.ps1 -BootDisk .\rustic-graphite-v0.26.0-boot.img -Name 'Rustic Disk Boot' -Start
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-rustic-virtualbox.ps1 -BootDisk .\rustic-graphite-v0.27.0-boot.img -Name 'Rustic Disk Boot' -Start
 ```
 
 ## Use Graphite
@@ -35,6 +35,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-rustic-virtualbo
 The current Rustic volume supports up to 31 items under `home`, ASCII names up to 24 characters, and text files up to 480 bytes. The persistent VDI belongs to Rustic. Host Windows files and shared folders require future disk and filesystem support.
 
 The Terminal command `uptime` shows elapsed seconds and timer ticks. `input` shows PS/2 keyboard and pointer interrupt counts and any dropped bytes.
+Use `disk` to see the attached Rustic IDE data disk's capacity or `disk 8191` to check the last sector of a standard 4 MiB disk. The sector check reads data without changing it.
 `run` displays output and the exit code from the built-in user-mode program. `guard` tests isolation from supervisor memory. `limit` starts a spinning user task and returns when the kernel's runtime timer stops it.
 `jobs` queues two built-in user tasks when both slots are free. You can switch windows while they run. Terminal reports each task's exit code when it finishes. Each task has its own address space and retains its memory and register state between slices.
 
@@ -72,7 +73,7 @@ From the unpacked source, use the host packager to make an ELF from the included
 ```powershell
 py .\tools\make_user_elf.py --hex .\examples\hello.hex .\hello.elf
 py .\tools\make_data_disk.py .\program-data.raw --file "projects/hello.elf=.\hello.elf"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\virtualbox.ps1 -Iso .\rustic-graphite-v0.26.0-x86_64.iso -DataImage .\program-data.raw -Name 'Rustic Programs' -Start
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\virtualbox.ps1 -Iso .\rustic-graphite-v0.27.0-x86_64.iso -DataImage .\program-data.raw -Name 'Rustic Programs' -Start
 ```
 
 In the guest, open `projects/hello.elf` from Files or run `exec projects/hello.elf` in Terminal. It prints `hello from Windows` and exits with code 45. To package your own code, pass a flat x86-64 binary to `make_user_elf.py` without `--hex`. The packager accepts an entry offset and optional initial data. See the handoff for the address layout and syscall ABI. A complete ELF file must fit in 480 bytes. The data image tool accepts repeated `--file` arguments and creates directories for their destination paths. Both tools require a new output file.

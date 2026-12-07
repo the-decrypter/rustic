@@ -219,7 +219,7 @@ impl Shell {
                     "" => {}
                     "help" => {
                         self.record(format_args!("help about memory uptime input clear"));
-                        self.record(format_args!("run  guard"));
+                        self.record(format_args!("run  guard  limit"));
                         self.record(format_args!("f1 terminal  f2 files"));
                     }
                     "about" => self.record(format_args!(
@@ -247,20 +247,36 @@ impl Shell {
                         self.record(format_args!("timer ticks {ticks}"));
                     }
                     "uptime" => self.record(format_args!("interrupt timer unavailable")),
-                    "run" | "guard" if self.user_ready => {
-                        let status = user::run(input.trim() == "guard");
-                        if status & !0xff == user::PAGE_FAULT && status & 7 == 5 {
-                            self.record(format_args!("kernel memory denied to user mode"));
-                        } else {
-                            self.record(format_args!("user exit code {status}"));
-                        }
-                    }
-                    "run" | "guard" => self.record(format_args!("user mode unavailable")),
+                    "run" | "guard" | "limit" => self.run_user(input.trim()),
                     _ => self.record(format_args!("unknown command")),
                 }
                 machine::log(format_args!("> "));
             }
             _ => {}
+        }
+    }
+
+    fn run_user(&mut self, command: &str) {
+        if !self.user_ready || !self.timer_online {
+            self.record(format_args!("user mode or runtime timer unavailable"));
+            return;
+        }
+        let program = match command {
+            "guard" => user::Program::Guard,
+            "limit" => user::Program::Spin,
+            _ => user::Program::Demo,
+        };
+        let outcome = user::run(program);
+        for line in outcome.output().lines() {
+            self.record(format_args!("{line}"));
+        }
+        let status = outcome.status;
+        if status == user::TIMED_OUT {
+            self.record(format_args!("user program timed out"));
+        } else if status & !0xff == user::PAGE_FAULT && status & 7 == 5 {
+            self.record(format_args!("kernel memory denied to user mode"));
+        } else {
+            self.record(format_args!("user exit code {status}"));
         }
     }
 }

@@ -1,6 +1,7 @@
 use core::arch::{asm, global_asm, naked_asm};
 use core::mem::size_of;
 use core::ptr::{addr_of, addr_of_mut};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::paging::{USER_CODE, USER_STACK_TOP};
 
@@ -11,6 +12,29 @@ const USER_CS: u16 = 0x23;
 const TSS_SELECTOR: u16 = 0x28;
 const IRQ_STACK_BYTES: usize = 32 * 1024;
 pub const PAGE_FAULT: usize = 0x100;
+pub const TIMED_OUT: usize = 0x400;
+const OUTPUT_CAPACITY: usize = 128;
+pub(crate) static DEADLINE: AtomicU64 = AtomicU64::new(0);
+static mut OUTPUT: [u8; OUTPUT_CAPACITY] = [0; OUTPUT_CAPACITY];
+static mut OUTPUT_LEN: usize = 0;
+
+pub enum Program {
+    Demo,
+    Guard,
+    Spin,
+}
+
+pub struct Outcome {
+    pub status: usize,
+    output: [u8; OUTPUT_CAPACITY],
+    len: usize,
+}
+
+impl Outcome {
+    pub fn output(&self) -> &str {
+        core::str::from_utf8(&self.output[..self.len]).unwrap_or_default()
+    }
+}
 
 #[repr(C, packed)]
 struct TaskState {
@@ -90,8 +114,22 @@ global_asm!(
     ".section .text$rustic_user,\"xr\"",
     ".globl rustic_user_start",
     ".globl rustic_user_guard",
+    ".globl rustic_user_spin",
     ".globl rustic_user_end",
     "rustic_user_start:",
+    // Verify that an invalid user pointer is rejected before printing the greeting.
+    "mov eax, 2",
+    "xor ecx, ecx",
+    "mov edx, 1",
+    "int 0x80",
+    "cmp rax, -1",
+    "jne 3f",
+    "mov eax, 2",
+    "lea rcx, [rip + 4f]",
+    "mov edx, 20",
+    "int 0x80",
+    "cmp eax, 20",
+    "jne 3f",
     "xor ecx, ecx",
     "mov edx, 6",
     "2:",
@@ -103,11 +141,22 @@ global_asm!(
     "mov eax, 1",
     "int 0x80",
     "ud2",
+    "3:",
+    "mov ecx, 2",
+    "mov eax, 1",
+    "int 0x80",
+    "ud2",
+    "4:",
+    ".ascii \"hello from user mode\"",
     "rustic_user_guard:",
     "mov rcx, qword ptr [r8]",
     "mov eax, 1",
     "int 0x80",
     "ud2",
+    "rustic_user_spin:",
+    "5:",
+    "pause",
+    "jmp 5b",
     "rustic_user_end:",
     ".text",
 );
@@ -115,6 +164,7 @@ global_asm!(
 unsafe extern "C" {
     static rustic_user_start: u8;
     static rustic_user_guard: u8;
+    static rustic_user_spin: u8;
     static rustic_user_end: u8;
 }
 
@@ -124,17 +174,57 @@ pub fn image() -> &'static [u8] {
     unsafe { core::slice::from_raw_parts(entry, size) }
 }
 
-pub fn run(guard: bool) -> usize {
-    let (offset, probe) = if guard {
-        (
-            addr_of!(rustic_user_guard) as usize - addr_of!(rustic_user_start) as usize,
+pub fn run(program: Program) -> Outcome {
+    let (entry, probe) = match program {
+        Program::Demo => (addr_of!(rustic_user_start), 0),
+        Program::Guard => (
+            addr_of!(rustic_user_guard),
             addr_of!(KERNEL_SENTINEL) as usize,
-        )
-    } else {
-        (0, 0)
+        ),
+        Program::Spin => (addr_of!(rustic_user_spin), 0),
     };
+    let offset = entry as usize - addr_of!(rustic_user_start) as usize;
     crate::paging::reset_user_stack();
-    unsafe { enter(USER_CODE + offset, USER_STACK_TOP, probe) }
+    unsafe {
+        OUTPUT_LEN = 0;
+    }
+    let deadline = crate::machine::ticks().saturating_add(crate::machine::TIMER_HZ / 2);
+    DEADLINE.store(deadline, Ordering::Release);
+    let status = unsafe { enter(USER_CODE + offset, USER_STACK_TOP, probe) };
+    Outcome {
+        status,
+        output: unsafe { addr_of!(OUTPUT).read() },
+        len: unsafe { OUTPUT_LEN },
+    }
+}
+
+extern "efiapi" fn capture_output(address: usize, count: usize) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    let prior = unsafe { OUTPUT_LEN };
+    if count > OUTPUT_CAPACITY - prior {
+        return usize::MAX;
+    }
+    let mut bytes = [0; OUTPUT_CAPACITY];
+    let source = &mut bytes[..count];
+    if !crate::paging::copy_user_bytes(address, source) {
+        return usize::MAX;
+    }
+    for b in source.iter_mut() {
+        if !b.is_ascii_graphic() && !matches!(*b, b' ' | b'\n') {
+            *b = b'?';
+        }
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            source.as_ptr(),
+            addr_of_mut!(OUTPUT).cast::<u8>().add(prior),
+            count,
+        );
+        OUTPUT_LEN = prior + count;
+    }
+    count
 }
 
 #[unsafe(naked)]
@@ -155,8 +245,11 @@ pub(crate) extern "efiapi" fn syscall_entry() {
     naked_asm!(
         "test byte ptr [rsp+8], 3", "jz {fatal}",
         "cmp eax, 1", "jne 2f", "movzx eax, cl", "jmp {finish}",
-        "2:", "mov eax, 0x300", "jmp {finish}",
-        finish = sym finish, fatal = sym crate::machine::exception_entry,
+        "2:", "cmp eax, 2", "je 3f", "mov eax, 0x300", "jmp {finish}",
+        "3:", "push rcx", "push rdx", "push r8", "push r9", "push r10", "push r11", "push rbx",
+        "mov rbx, rsp", "and rsp, -16", "sub rsp, 32", "cld", "call {write}", "mov rsp, rbx",
+        "pop rbx", "pop r11", "pop r10", "pop r9", "pop r8", "pop rdx", "pop rcx", "iretq",
+        write = sym capture_output, finish = sym finish, fatal = sym crate::machine::exception_entry,
     );
 }
 
@@ -178,7 +271,7 @@ pub(crate) extern "efiapi" fn protection_fault_entry() {
 }
 
 #[unsafe(naked)]
-extern "efiapi" fn finish() {
+pub(crate) extern "efiapi" fn finish() {
     naked_asm!(
         "mov rdx, [rip + {saved}]", "test rdx, rdx", "jz {fatal}", "mov rsp, rdx",
         "mov qword ptr [rip + {saved}], 0", "mov dx, {data}", "mov ss, dx", "mov ds, dx", "mov es, dx",

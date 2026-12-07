@@ -1,6 +1,6 @@
 # Rustic Graphite handoff
 
-Graphite v0.8.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, an interrupt-driven keyboard and mouse path, and a built-in user-mode program.
+Graphite v0.9.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, an interrupt-driven keyboard and mouse path, and built-in user-mode programs with terminal output and a runtime deadline.
 
 ## Implementation
 
@@ -23,7 +23,7 @@ Graphite hosts Files, Editor, and Terminal in the kernel’s single input loop. 
 
 The bootstrap page tables identity-map the low supervisor memory needed by the kernel and framebuffer. The kernel builds them from the UEFI map, leaves page zero unmapped, and verifies that CR3 points at the new tables. A separate high virtual range gives the built-in program read-only code, one writable non-executable stack page, and an unmapped guard page. The kernel retains firmware paging if required memory lies outside its supported low-memory range or if the firmware uses five-level paging. [Intel system programming manuals](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
 
-The kernel installs its own GDT and task state segment. A synchronous Terminal command uses `iretq` to enter privilege level 3. Interrupts switch to a separate kernel stack. The exit gate and user page-fault path restore the original kernel context. The program image is compiled into the kernel, and only one user-mode invocation runs at a time.
+The kernel installs its own GDT and task state segment. A synchronous Terminal command uses `iretq` to enter privilege level 3. Interrupts switch to a separate kernel stack. The syscall handler validates buffers against the user code and stack mappings and collects at most 128 bytes of text per invocation. The exit gate, user page-fault path, and runtime timer can restore the original kernel context. The program image is compiled into the kernel, and only one user-mode invocation runs at a time.
 
 The VDI or raw data image is dedicated to Rustic. The IDE driver checks sector zero for the Rustic marker before issuing writes. The volume alternates between two checksummed snapshots and flushes data before publishing the new snapshot header. If the newest snapshot has damaged data, the prior valid one is used. If both fail validation, the disk is left intact and Files uses session storage. The snapshot format is specific to this development build.
 
@@ -35,7 +35,7 @@ The automated smoke tests exercise UEFI handoff, a switch to kernel-owned paging
 
 The [README](README.md) has the build and test commands. The smoke runs write serial logs and PNGs under their output directories.
 
-Both VM suites launch the user-mode program and check exit code 91, verify a user-mode page fault when a built-in probe reads mapped supervisor memory, and launch the program again after the fault returns control to Terminal.
+Both VM suites verify terminal output and exit code 91, a rejected syscall buffer, a user-mode page fault when a built-in probe reads mapped supervisor memory, and a runtime interrupt that stops a spinning user task. A second program run checks that the kernel restored the Terminal context.
 
 The Windows gate also tests booting from a GPT disk without a DVD when given a boot image. The QEMU check reopens a file from the separate Rustic data disk. The VirtualBox check converts the raw boot image to a VDI, boots it, and opens a folder in Files with a separate data VDI attached. The boot image has primary and backup GPT tables and a FAT32 EFI system partition. [UEFI media access specification](https://uefi.org/specs/UEFI/2.11/13_Protocols_Media_Access.html)
 

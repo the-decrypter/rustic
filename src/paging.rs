@@ -94,6 +94,35 @@ pub fn reset_user_stack() {
     unsafe { core::ptr::write_bytes(stack, 0, PAGE_BYTES) };
 }
 
+pub fn copy_user_bytes(address: usize, destination: &mut [u8]) -> bool {
+    let end = match address.checked_add(destination.len()) {
+        Some(end) => end,
+        None => return false,
+    };
+    let stack = USER_STACK_TOP - PAGE_BYTES;
+    let (start, backing) = if address >= USER_CODE && end <= USER_CODE + PAGE_BYTES {
+        (USER_CODE, unsafe {
+            addr_of_mut!(TABLES.user_code).cast::<u8>()
+        })
+    } else if address >= stack && end <= USER_STACK_TOP {
+        (stack, unsafe {
+            addr_of_mut!(TABLES.user_stack).cast::<u8>()
+        })
+    } else {
+        return false;
+    };
+    // Read the supervisor mapping of a validated user buffer. This works even
+    // with supervisor access prevention enabled on the user mappings themselves.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            backing.add(address - start),
+            destination.as_mut_ptr(),
+            destination.len(),
+        )
+    };
+    true
+}
+
 struct Map<'a> {
     tables: &'a mut Tables,
     used: usize,

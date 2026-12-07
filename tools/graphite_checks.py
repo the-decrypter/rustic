@@ -111,12 +111,14 @@ def verify_creation(vm, output, persistent=True):
     vm.key("ret")
     vm.serial.expect("help about memory uptime input clear")
     verify_timer(vm)
-    for command, expected in (("run", "user exit code 91"),
-                              ("guard", "kernel memory denied to user mode"),
-                              ("run", "user exit code 91")):
+    for command, expected in (("run", ("hello from user mode", "user exit code 91")),
+                              ("guard", ("kernel memory denied to user mode",)),
+                              ("limit", ("user program timed out",)),
+                              ("run", ("hello from user mode", "user exit code 91"))):
         vm.type_text(command)
         vm.key("ret")
-        vm.serial.expect(expected)
+        for marker in expected:
+            vm.serial.expect(marker)
     vm.screenshot(output / "graphite-windows.png")
 
     vm.key("f3")

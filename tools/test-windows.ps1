@@ -43,7 +43,17 @@ try {
 } finally { $stream.Dispose() }
 $seedHash = (Get-FileHash -LiteralPath $seed -Algorithm SHA256).Hash
 
-$qemuArgs = @('--qemu', $qemuPath, '--ovmf', $ovmfPath, '--iso', $isoPath, '--output', (Join-Path $output 'qemu'), '--program-data', $seed)
+$largeText = Join-Path $output 'big.txt'
+[IO.File]::WriteAllBytes($largeText, [Text.Encoding]::ASCII.GetBytes(("Rustic large file.`n" * 36)))
+$largeProgram = Join-Path $output 'large-zhost.elf'
+$largeSeed = Join-Path $output 'large-program-data.raw'
+& $python.Source (Join-Path $PSScriptRoot 'make_user_elf.py') --hex --large-files --data $largeText (Join-Path $project 'examples/hello.hex') $largeProgram
+if ($LASTEXITCODE -ne 0) { throw 'The multi-sector example build failed.' }
+& $python.Source (Join-Path $PSScriptRoot 'make_data_disk.py') $largeSeed --large-files --file "projects/big.txt=$largeText" --file "projects/zhost.elf=$largeProgram"
+if ($LASTEXITCODE -ne 0) { throw 'The multi-sector data image could not be created.' }
+$largeSeedHash = (Get-FileHash -LiteralPath $largeSeed -Algorithm SHA256).Hash
+
+$qemuArgs = @('--qemu', $qemuPath, '--ovmf', $ovmfPath, '--iso', $isoPath, '--output', (Join-Path $output 'qemu'), '--program-data', $seed, '--large-data', $largeSeed)
 if ($bootPath) { $qemuArgs += @('--boot-disk', $bootPath) }
 & $python.Source (Join-Path $PSScriptRoot 'smoke.py') @qemuArgs
 if ($LASTEXITCODE -ne 0) { throw 'The QEMU smoke suite failed.' }
@@ -54,13 +64,22 @@ function Invoke-VirtualBoxCheck($Mode, $Media) {
     $vmFolder = Join-Path $vmRoot $vmName
     $created = $false
     try {
-        $mediaArgs = if ($Mode -eq 'iso') { @('-Iso', $Media, '-DataImage', $seed) } else { @('-BootDisk', $Media) }
+        $mediaArgs = switch ($Mode) {
+            iso { @('-Iso', $Media, '-DataImage', $seed) }
+            large { @('-Iso', $Media, '-DataImage', $largeSeed) }
+            disk { @('-BootDisk', $Media) }
+        }
         powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'virtualbox.ps1') `
             @mediaArgs -Name $vmName -BaseFolder $vmRoot -VBoxManage $vboxPath
         if ($LASTEXITCODE -ne 0) { throw "Setup failed for $vmName." }
         $created = $true
-        [string[]]$testArgs = if ($Mode -eq 'iso') { @('--data-vdi', (Join-Path $vmFolder 'rustic-data.vdi'), '--external-program') } else { @('--boot-only') }
-        $logFolder = if ($Mode -eq 'iso') { 'virtualbox' } else { 'virtualbox-disk' }
+        $vdi = Join-Path $vmFolder 'rustic-data.vdi'
+        [string[]]$testArgs = switch ($Mode) {
+            iso { @('--data-vdi', $vdi, '--external-program') }
+            large { @('--large-data-vdi', $vdi) }
+            disk { @('--boot-only') }
+        }
+        $logFolder = if ($Mode -eq 'iso') { 'virtualbox' } else { "virtualbox-$Mode" }
         & $python.Source (Join-Path $PSScriptRoot 'vbox_smoke.py') --vbox $vboxPath --vm $vmName `
             @testArgs --output (Join-Path $output $logFolder)
         if ($LASTEXITCODE -ne 0) { throw "The VirtualBox $Mode check failed." }
@@ -76,6 +95,7 @@ function Invoke-VirtualBoxCheck($Mode, $Media) {
 }
 
 Invoke-VirtualBoxCheck iso $isoPath
+Invoke-VirtualBoxCheck large $isoPath
 if ($bootPath) { Invoke-VirtualBoxCheck disk $bootPath }
 
 $finalHash = (Get-FileHash -LiteralPath $isoPath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -83,7 +103,8 @@ if ($finalHash -ne $isoHash) { throw 'The ISO changed while tests were running.'
 if ($bootPath -and (Get-FileHash -LiteralPath $bootPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $diskHash) {
     throw 'The raw boot disk changed while tests were running.'
 }
-if ((Get-FileHash -LiteralPath $seed -Algorithm SHA256).Hash -ne $seedHash) {
+if ((Get-FileHash -LiteralPath $seed -Algorithm SHA256).Hash -ne $seedHash -or
+    (Get-FileHash -LiteralPath $largeSeed -Algorithm SHA256).Hash -ne $largeSeedHash) {
     throw 'The reusable program data image changed during testing.'
 }
 $evidence = Join-Path $output 'passed.json'

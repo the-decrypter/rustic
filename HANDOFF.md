@@ -1,6 +1,6 @@
 # Rustic Graphite handoff
 
-Graphite v0.27.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, interrupt-driven input, an ELF loader with read-only file access, and a bounded background user task queue.
+Graphite v0.28.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, interrupt-driven input, an ELF loader with read-only file access, and a bounded background user task queue.
 
 ## Implementation
 
@@ -38,7 +38,7 @@ Call 3 opens a volume path with pointer and length in `rcx` and `rdx` and return
 
 Call 7 seeks within an open descriptor. Put the descriptor in `rcx`, the signed byte offset in `rdx`, and the origin in `r8` (0 for start, 1 for current position, or 2 for end). It returns the new position, including EOF, or `-1` and leaves the position unchanged. It uses the descriptor's file snapshot.
 
-Call 8 stages the creation of one file. Put a pointer to the destination path bytes immediately followed by the file bytes in `rcx`, the path length in `rdx`, and the file length in `r8`. Paths start from the volume root, use slash separators, and may be up to 96 bytes, with up to 24 bytes per name and 480 bytes of file data. A bare filename still targets the root. The call returns 0 for a staged request or `-1` on failure. A zero exit status commits the request through the storage snapshot transaction. The destination folder must exist when the file commits. Terminal reports the outcome. An existing file is preserved, and stopping or faulting a task discards its request.
+Call 8 stages the creation of one file. Put a pointer to the destination path bytes immediately followed by the file bytes in `rcx`, the path length in `rdx`, and the file length in `r8`. Paths start from the volume root, use slash separators, and may be up to 96 bytes, with up to 24 bytes per name. The active volume determines the file-size limit. A bare filename still targets the root. The call returns 0 for a staged request or `-1` on failure. A zero exit status commits the request through the storage snapshot transaction. The destination folder must exist when the file commits. Terminal reports the outcome. An existing file is preserved, and stopping or faulting a task discards its request.
 
 Call 9 accepts the same arguments and stages replacement of an existing file. Each process can stage one write across calls 8 and 9. The kernel records a file revision when the task stages the replacement. The commit requires the same path, entry slot, and revision. Unsaved changes in Editor also prevent the write. An open clean editor reloads after a successful update. Revision tracking is in memory and leaves the on-disk format unchanged.
 
@@ -46,7 +46,9 @@ Call 10 reads the current process's launch text. Put a writable destination addr
 
 The VDI or raw data image is dedicated to Rustic. The IDE driver checks sector zero for the Rustic marker before issuing writes. The volume alternates between two checksummed snapshots and flushes data before publishing the new snapshot header. If the newest snapshot has damaged data, the prior valid one is used. If both fail validation, the disk is left intact and Files uses session storage. The snapshot format is specific to this development build.
 
-The PIO driver identifies the primary IDE master, reads its LBA28 sector count, and rejects requests outside that capacity. It sends the complete 28-bit LBA and protects sector zero from writes. The existing on-disk volume layout is unchanged. Terminal's `disk` and `disk <sector>` commands report capacity and a read-only FNV-1a sector checksum.
+The PIO driver identifies the primary IDE master, reads its LBA28 sector count, and rejects requests outside that capacity. It sends the complete 28-bit LBA and protects sector zero from writes. Terminal's `disk` and `disk <sector>` commands report capacity and a read-only FNV-1a sector checksum.
+
+Version 1 volumes use one sector per directory record, a maximum 480-byte file, and bank starts at LBA 1 and 34. New opt-in version 2 volumes use two sectors per record, a maximum 992-byte file, and bank starts at LBA 256 and 321. The matching volume marker selects the layout, so an existing image keeps its original format. Both layouts checksum the sequence and full record contents and publish the new header after flushing the records.
 
 `tools/make_user_elf.py` packages flat x86-64 code for these addresses outside the kernel build. `tools/make_data_disk.py --file` inserts host files into the first valid snapshot of a fresh raw image alongside the usual starter files. VirtualBox setup accepts the image with `-DataImage` and converts it to a separate writable VDI. An empty invocation of the data tool still creates an unseeded disk.
 
@@ -75,6 +77,8 @@ Both suites launch the stored argument sample in the foreground and background w
 The combined Windows gate builds the external example from `examples/hello.hex`, seeds a new raw data image, and runs that stored ELF on both hypervisors. It checks the expected output, exit status, and unchanged input image digest after tests.
 
 The same gate verifies IDENTIFY capacity, reads a known sector at LBA 8191 and checks the checksum, and rejects LBA 8192 on the 4 MiB test image.
+
+The gate exercises legacy volumes in the main suites and attaches a separate version 2 volume in both VMs. It edits a multi-sector text file, reopens it after a cold boot, compares exact bytes on disk, and runs an ELF larger than the version 1 limit.
 
 The Windows gate also tests booting from a GPT disk without a DVD when given a boot image. The QEMU check reopens a file from the separate Rustic data disk. The VirtualBox check converts the raw boot image to a VDI, boots it, and opens a folder in Files with a separate data VDI attached. The boot image has primary and backup GPT tables and a FAT32 EFI system partition. [UEFI media access specification](https://uefi.org/specs/UEFI/2.11/13_Protocols_Media_Access.html)
 

@@ -424,6 +424,7 @@ pub struct Editor {
     pub id: Option<Id>,
     data: [u8; FILE_BYTES],
     len: usize,
+    limit: usize,
     pub cursor: usize,
     pub dirty: bool,
     pub message: &'static [u8],
@@ -435,6 +436,7 @@ impl Editor {
             id: None,
             data: [0; FILE_BYTES],
             len: 0,
+            limit: FILE_BYTES,
             cursor: 0,
             dirty: false,
             message: b"",
@@ -445,6 +447,7 @@ impl Editor {
         *self = Self::new();
         let bytes = storage.entry(id).data();
         self.id = Some(id);
+        self.limit = storage.file_limit();
         self.data[..bytes.len()].copy_from_slice(bytes);
         self.len = bytes.len();
     }
@@ -497,7 +500,7 @@ impl Editor {
     }
 
     fn insert(&mut self, byte: u8) {
-        if self.len == self.data.len() {
+        if self.len == self.limit {
             self.message = b"note is full";
             return;
         }

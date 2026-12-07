@@ -19,7 +19,7 @@ $dataPath = if ($DataImage) {
     $stream = [IO.File]::OpenRead($image.FullName)
     try {
         if ($stream.Length -ne 4MB -or $stream.Read($buffer, 0, $buffer.Length) -ne $buffer.Length -or
-            [Text.Encoding]::ASCII.GetString($buffer) -cne 'RUSTIC-DATA-IDE-V1') {
+            [Text.Encoding]::ASCII.GetString($buffer) -cnotin 'RUSTIC-DATA-IDE-V1', 'RUSTIC-DATA-IDE-V2') {
             throw 'Choose a raw Rustic data image created by make_data_disk.py.'
         }
     } finally { $stream.Dispose() }

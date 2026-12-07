@@ -10,6 +10,7 @@ import subprocess
 import time
 
 from graphite_checks import Serial, boot, verify_creation, verify_pointer, verify_reopen, verify_snapshot
+from graphite_checks import LARGE_CONTENT, verify_large_edit, verify_large_open, verify_large_snapshot
 from make_data_disk import create as create_data_disk
 
 
@@ -150,6 +151,7 @@ def main():
     parser.add_argument("--iso", type=Path, required=True)
     parser.add_argument("--boot-disk", type=Path)
     parser.add_argument("--program-data", type=Path)
+    parser.add_argument("--large-data", type=Path)
     parser.add_argument("--output", type=Path, default=Path("build/smoke"))
     args = parser.parse_args()
     output = args.output.resolve()
@@ -188,6 +190,16 @@ def main():
         with running(args, output / "hard-disk-boot", disk, args.boot_disk.resolve()) as vm:
             verify_reopen(vm, output / "hard-disk-boot")
         print("Passed QEMU GPT hard-disk boot with the separate Rustic data disk")
+    if args.large_data:
+        large = output / "large-data.raw"
+        with large.open("xb") as image:
+            image.write(args.large_data.read_bytes())
+        with running(args, output / "large-first", large) as vm:
+            verify_large_edit(vm)
+        with running(args, output / "large-reopen", large) as vm:
+            verify_large_open(vm, len(LARGE_CONTENT) + 1)
+        verify_large_snapshot(large)
+        print("Passed QEMU multi-sector file edit, executable and cold boot")
     print("Passed QEMU boot, Files and editor, disk persistence and recovery, window controls, drag, resize, and session-only boot")
 
 

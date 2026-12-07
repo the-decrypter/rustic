@@ -9,15 +9,15 @@ import struct
 SECTOR = 512
 CAPACITY = 32
 NAME_BYTES = 24
-FILE_BYTES = 480
 
 
-def encode_entry(kind, parent, name, data=b""):
+def encode_entry(record_bytes, kind, parent, name, data=b""):
     if name != name.strip() or name in (".", "..") or not re.fullmatch(r"[A-Za-z0-9 ._-]{1,24}", name):
         raise ValueError(f"Invalid Rustic name {name!r}")
-    if len(data) > FILE_BYTES:
-        raise ValueError(f"{name} exceeds Rustic's {FILE_BYTES}-byte file limit")
-    entry = bytearray(SECTOR)
+    limit = record_bytes - 8 - NAME_BYTES
+    if len(data) > limit:
+        raise ValueError(f"{name} exceeds Rustic's {limit}-byte file limit")
+    entry = bytearray(record_bytes)
     name = name.encode("ascii")
     struct.pack_into("<BBBxH", entry, 0, kind, parent, len(name), len(data))
     entry[8:8 + len(name)] = name
@@ -25,11 +25,15 @@ def encode_entry(kind, parent, name, data=b""):
     return entry
 
 
-def snapshot(files):
+def snapshot(files, record_bytes=SECTOR):
     assets = Path(__file__).resolve().parent.parent / "assets"
-    entries = [encode_entry(1, 0, "home"), encode_entry(1, 0, "documents"), encode_entry(1, 0, "projects"),
-               encode_entry(2, 0, "welcome.txt", (assets / "welcome.txt").read_bytes()),
-               encode_entry(2, 1, "shortcuts.txt", (assets / "shortcuts.txt").read_bytes())]
+    entries = [
+        encode_entry(record_bytes, 1, 0, "home"),
+        encode_entry(record_bytes, 1, 0, "documents"),
+        encode_entry(record_bytes, 1, 0, "projects"),
+        encode_entry(record_bytes, 2, 0, "welcome.txt", (assets / "welcome.txt").read_bytes()),
+        encode_entry(record_bytes, 2, 1, "shortcuts.txt", (assets / "shortcuts.txt").read_bytes()),
+    ]
     directories = {"": 0, "documents": 1, "projects": 2}
     occupied = {(0, "documents"), (0, "projects"), (0, "welcome.txt"), (1, "shortcuts.txt")}
 
@@ -40,7 +44,7 @@ def snapshot(files):
         if len(entries) == CAPACITY:
             raise ValueError("The Rustic data disk supports at most 31 entries under home")
         occupied.add(key)
-        entries.append(encode_entry(kind, parent, name, data))
+        entries.append(encode_entry(record_bytes, kind, parent, name, data))
         return len(entries) - 1
 
     for target, source in files:
@@ -55,7 +59,7 @@ def snapshot(files):
             parent = directories[prefix]
         add(2, parent, name, source.read_bytes())
 
-    body = b"".join(entries).ljust(CAPACITY * SECTOR, b"\0")
+    body = b"".join(entries).ljust(CAPACITY * record_bytes, b"\0")
     sequence = struct.pack("<Q", 1)
     checksum = 0x811c9dc5
     for byte in sequence + body:
@@ -63,13 +67,13 @@ def snapshot(files):
     return (b"RUSTVOL1" + sequence + struct.pack("<I", checksum)).ljust(SECTOR, b"\0") + body
 
 
-def create(path, files=()):
-    contents = snapshot(files) if files else None
+def create(path, files=(), large_files=False):
+    contents = snapshot(files, 2 * SECTOR if large_files else SECTOR) if files else None
     with path.open("xb") as stream:
         stream.truncate(4 * 1024 * 1024)
-        stream.write(b"RUSTIC-DATA-IDE-V1")
+        stream.write(b"RUSTIC-DATA-IDE-V2" if large_files else b"RUSTIC-DATA-IDE-V1")
         if contents:
-            stream.seek(SECTOR)
+            stream.seek((256 if large_files else 1) * SECTOR)
             stream.write(contents)
 
 
@@ -77,6 +81,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--file", action="append", default=[], metavar="RUSTIC_PATH=HOST_FILE")
+    parser.add_argument("--large-files", action="store_true", help="Use the 992-byte file format")
     args = parser.parse_args()
     files = []
     for spec in args.file:
@@ -85,6 +90,6 @@ if __name__ == "__main__":
             parser.error("--file requires RUSTIC_PATH=HOST_FILE")
         files.append((target, Path(source)))
     try:
-        create(args.output, files)
+        create(args.output, files, args.large_files)
     except (OSError, ValueError) as error:
         parser.error(str(error))

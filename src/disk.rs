@@ -3,7 +3,8 @@ use core::arch::asm;
 use crate::machine::{input, out};
 
 pub const SECTOR: usize = 512;
-pub const DISK_MAGIC: &[u8; 24] = b"RUSTIC-DATA-IDE-V1\0\0\0\0\0\0";
+const LEGACY_MAGIC: &[u8; 24] = b"RUSTIC-DATA-IDE-V1\0\0\0\0\0\0";
+const LARGE_FILE_MAGIC: &[u8; 24] = b"RUSTIC-DATA-IDE-V2\0\0\0\0\0\0";
 
 const DATA: u16 = 0x1f0;
 const STATUS: u16 = 0x1f7;
@@ -13,15 +14,35 @@ const LBA28_SECTORS: u32 = 1 << 28;
 /// The primary IDE master is used only when sector zero identifies a Rustic data disk.
 pub struct Disk {
     sectors: u32,
+    format: DiskFormat,
+}
+
+#[derive(Clone, Copy)]
+pub enum DiskFormat {
+    Legacy,
+    LargeFiles,
 }
 
 impl Disk {
     pub fn probe() -> Option<Self> {
-        let disk = Self {
+        let mut disk = Self {
             sectors: Self::identify()?,
+            format: DiskFormat::Legacy,
         };
         let mut sector = [0; SECTOR];
-        (disk.read(0, &mut sector) && &sector[..DISK_MAGIC.len()] == DISK_MAGIC).then_some(disk)
+        if !disk.read(0, &mut sector) {
+            return None;
+        }
+        disk.format = match &sector[..LEGACY_MAGIC.len()] {
+            magic if magic == LEGACY_MAGIC => DiskFormat::Legacy,
+            magic if magic == LARGE_FILE_MAGIC => DiskFormat::LargeFiles,
+            _ => return None,
+        };
+        Some(disk)
+    }
+
+    pub fn format(&self) -> DiskFormat {
+        self.format
     }
 
     pub fn capacity(&self) -> u32 {

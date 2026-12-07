@@ -188,7 +188,8 @@ pub fn seek(descriptor: usize, offset: isize, origin: usize) -> usize {
 }
 
 pub fn stage_write(address: usize, path_len: usize, len: usize, replace: bool) -> usize {
-    if !(1..=PATH_BYTES).contains(&path_len) || len > FILE_BYTES {
+    let volume = unsafe { &*VOLUME };
+    if !(1..=PATH_BYTES).contains(&path_len) || len > volume.file_limit() {
         return usize::MAX;
     }
     let Some(data_address) = address.checked_add(path_len) else {
@@ -215,7 +216,6 @@ pub fn stage_write(address: usize, path_len: usize, len: usize, replace: bool) -
         return usize::MAX;
     }
     if replace {
-        let volume = unsafe { &*VOLUME };
         let Some(revision) = volume.file_revision(path) else {
             return usize::MAX;
         };

@@ -9,6 +9,7 @@ import time
 CONTENT = b"Rustic saves text."
 NATIVE_CONTENT = b"native file from Rustic"
 UPDATED_CONTENT = b"updated by a native task"
+LARGE_CONTENT = b"Rustic large file.\n" * 36
 VOLUME_NAME = "vm check"
 FINAL_NAME = "Renamed.txt"
 ARCHIVE = "archive"
@@ -442,19 +443,26 @@ def verify_pointer(vm, width, height, output):
         raise RuntimeError("Both devices must deliver events through hardware IRQ handlers")
 
 
-def verify_snapshot(path: Path):
+def snapshot_entries(path: Path, large=False):
     data = path.read_bytes()
-    if not data.startswith(b"RUSTIC-DATA-IDE-V1"):
+    marker = b"RUSTIC-DATA-IDE-V2" if large else b"RUSTIC-DATA-IDE-V1"
+    if not data.startswith(marker):
         raise RuntimeError("Wrong data volume marker")
-    banks = [i * 512 for i in (1, 34)]
+    banks = [i * 512 for i in ((256, 321) if large else (1, 34))]
     valid = [i for i in banks if data[i:i + 8] == b"RUSTVOL1"]
     if len(valid) != 2:
         raise RuntimeError("Both storage snapshot banks should have been used")
     index = max(valid, key=lambda i: struct.unpack_from("<Q", data, i + 8)[0])
-    records = [data[i:i + 512] for i in range(index + 512, index + 33 * 512, 512)]
-    entries = {(record[1], record[8:8 + record[2]]): (
+    record_bytes = 1024 if large else 512
+    body = index + 512
+    records = [data[i:i + record_bytes] for i in range(body, body + 32 * record_bytes, record_bytes)]
+    return {(record[1], record[8:8 + record[2]]): (
         idx, record[0], record[32:32 + struct.unpack_from("<H", record, 4)[0]]
     ) for idx, record in enumerate(records) if idx and record[0]}
+
+
+def verify_snapshot(path: Path):
+    entries = snapshot_entries(path)
     def folder(parent, name):
         idx, kind, contents = entries[parent, name]
         if kind != 1 or contents:
@@ -482,3 +490,35 @@ def verify_snapshot(path: Path):
 
 def unpack_program_count(binary):
     return struct.unpack_from("<H", binary, 56)[0] if len(binary) >= 58 else 0
+
+
+def verify_large_open(vm, size):
+    boot(vm)
+    vm.key("down")
+    vm.key("ret")
+    vm.serial.expect("files: opened folder projects")
+    vm.key("ret")
+    vm.serial.expect(f"files: opened file big.txt ({size} bytes)")
+
+
+def verify_large_edit(vm):
+    verify_large_open(vm, len(LARGE_CONTENT))
+    vm.key("x")
+    vm.key("ctrl", "s")
+    vm.serial.expect(f"files: saved big.txt ({len(LARGE_CONTENT) + 1} bytes)")
+    vm.key("f1")
+    vm.serial.expect("graphite: focused Terminal")
+    vm.type_fast("exec projects/zhost.elf\n")
+    vm.serial.expect("hello from Windows")
+    vm.serial.expect("user exit code 45")
+
+
+def verify_large_snapshot(path: Path):
+    entries = snapshot_entries(path, large=True)
+    projects, _, _ = entries[0, b"projects"]
+    _, kind, contents = entries[projects, b"big.txt"]
+    if kind != 2 or contents != b"x" + LARGE_CONTENT:
+        raise RuntimeError("A multi-sector edit was not persisted byte for byte")
+    _, kind, binary = entries[projects, b"zhost.elf"]
+    if kind != 2 or len(binary) <= 480 or unpack_program_count(binary) != 2:
+        raise RuntimeError("The multi-sector ELF was not persisted")

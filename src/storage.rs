@@ -1,13 +1,34 @@
-use crate::disk::{Disk, SECTOR};
+use crate::disk::{Disk, DiskFormat, SECTOR};
 use crate::machine::log;
 
 const ENTRIES: usize = 32;
 pub(crate) const NAME: usize = 24;
-pub const FILE_BYTES: usize = SECTOR - 8 - NAME;
+const RECORD_BYTES: usize = 2 * SECTOR;
+pub const FILE_BYTES: usize = RECORD_BYTES - 8 - NAME;
 pub type Id = usize;
 pub const ROOT: Id = 0;
-const BANKS: [u32; 2] = [1, (ENTRIES + 2) as u32];
 const SNAPSHOT_MAGIC: &[u8; 8] = b"RUSTVOL1";
+
+impl DiskFormat {
+    fn record_sectors(self) -> u32 {
+        match self {
+            Self::Legacy => 1,
+            Self::LargeFiles => 2,
+        }
+    }
+
+    fn banks(self) -> [u32; 2] {
+        let first = match self {
+            Self::Legacy => 1,
+            Self::LargeFiles => 256,
+        };
+        [first, first + self.record_sectors() * ENTRIES as u32 + 1]
+    }
+
+    fn file_limit(self) -> usize {
+        self.record_sectors() as usize * SECTOR - 8 - NAME
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -50,8 +71,8 @@ impl Entry {
         self
     }
 
-    fn encode(&self) -> [u8; SECTOR] {
-        let mut sector = [0; SECTOR];
+    fn encode(&self) -> [u8; RECORD_BYTES] {
+        let mut sector = [0; RECORD_BYTES];
         sector[0] = match self.kind {
             Kind::Empty => 0,
             Kind::Folder => 1,
@@ -65,7 +86,7 @@ impl Entry {
         sector
     }
 
-    fn decode(sector: &[u8; SECTOR]) -> Option<Self> {
+    fn decode(sector: &[u8]) -> Option<Self> {
         let kind = match sector[0] {
             0 => return Some(Self::EMPTY),
             1 => Kind::Folder,
@@ -77,7 +98,7 @@ impl Entry {
         let data_len = usize::from(u16::from_le_bytes([sector[4], sector[5]]));
         if parent >= ENTRIES
             || name_len > NAME
-            || data_len > FILE_BYTES
+            || data_len > sector.len() - 8 - NAME
             || (kind == Kind::Folder && data_len != 0)
             || !valid_name(&sector[8..8 + name_len])
         {
@@ -137,7 +158,8 @@ impl Storage {
             checkpoint: None,
         };
         if let Some(disk) = &storage.disk {
-            for (index, bank) in BANKS.into_iter().enumerate() {
+            let banks = disk.format().banks();
+            for (index, bank) in banks.into_iter().enumerate() {
                 if let Some((entries, sequence)) = Self::read_bank(disk, bank) {
                     if storage
                         .checkpoint
@@ -149,7 +171,7 @@ impl Storage {
                 }
             }
             if storage.checkpoint.is_none()
-                && !BANKS.into_iter().all(|bank| {
+                && !banks.into_iter().all(|bank| {
                     let mut header = [0; SECTOR];
                     disk.read(bank, &mut header) && header == [0; SECTOR]
                 })
@@ -201,12 +223,18 @@ impl Storage {
         let expected = u32::from_le_bytes(sector[16..20].try_into().ok()?);
         let mut hash = checksum(0x811c9dc5, &sequence.to_le_bytes());
         let mut entries = [Entry::EMPTY; ENTRIES];
+        let sectors = disk.format().record_sectors();
+        let mut record = [0; RECORD_BYTES];
+        let record = &mut record[..sectors as usize * SECTOR];
         for (index, entry) in entries.iter_mut().enumerate() {
-            if !disk.read(bank + 1 + index as u32, &mut sector) {
-                return None;
+            let first = bank + 1 + index as u32 * sectors;
+            for (offset, chunk) in record.chunks_exact_mut(SECTOR).enumerate() {
+                if !disk.read(first + offset as u32, chunk.try_into().ok()?) {
+                    return None;
+                }
             }
-            hash = checksum(hash, &sector);
-            *entry = Entry::decode(&sector)?;
+            hash = checksum(hash, record);
+            *entry = Entry::decode(record)?;
         }
         if hash != expected
             || sequence == 0
@@ -245,6 +273,13 @@ impl Storage {
         self.disk.is_some()
     }
 
+    pub fn file_limit(&self) -> usize {
+        self.disk
+            .as_ref()
+            .map_or(DiskFormat::Legacy, Disk::format)
+            .file_limit()
+    }
+
     pub fn disk_capacity(&self) -> Option<u32> {
         self.disk.as_ref().map(Disk::capacity)
     }
@@ -270,13 +305,18 @@ impl Storage {
                     .ok_or(b"disk sequence exhausted" as &[u8])?,
             ),
         };
-        let bank = BANKS[index];
+        let sectors = disk.format().record_sectors();
+        let bank = disk.format().banks()[index];
         let mut hash = checksum(0x811c9dc5, &sequence.to_le_bytes());
         for (index, entry) in self.entries.iter().enumerate() {
-            let sector = entry.encode();
-            hash = checksum(hash, &sector);
-            if !disk.write(bank + 1 + index as u32, &sector) {
-                return Err(b"disk write failed");
+            let record = entry.encode();
+            let record = &record[..sectors as usize * SECTOR];
+            hash = checksum(hash, record);
+            let first = bank + 1 + index as u32 * sectors;
+            for (offset, chunk) in record.chunks_exact(SECTOR).enumerate() {
+                if !disk.write(first + offset as u32, chunk.try_into().unwrap()) {
+                    return Err(b"disk write failed");
+                }
             }
         }
         let mut header = [0; SECTOR];
@@ -368,7 +408,7 @@ impl Storage {
         name: &[u8],
         data: &[u8],
     ) -> Result<Id, &'static [u8]> {
-        if data.len() > FILE_BYTES {
+        if data.len() > self.file_limit() {
             return Err(b"file is too large");
         }
         let id = self.insert(parent, name, Kind::File)?;
@@ -511,7 +551,7 @@ impl Storage {
     }
 
     fn write_entry(&mut self, id: Id, data: &[u8]) -> Result<(), &'static [u8]> {
-        if self.entries[id].kind != Kind::File || data.len() > FILE_BYTES {
+        if self.entries[id].kind != Kind::File || data.len() > self.file_limit() {
             return Err(b"file is too large");
         }
         self.entries[id].data.fill(0);

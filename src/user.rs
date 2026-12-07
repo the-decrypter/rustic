@@ -284,6 +284,32 @@ global_asm!(
     ".ascii \"hello from disk\"",
     ".byte 10",
     "rustic_disk_program_end:",
+    ".globl rustic_seek_program", ".globl rustic_seek_program_end",
+    "rustic_seek_program:",
+    "mov eax, 3", "movabs rcx, {file_name}", "mov edx, 11", "int 0x80",
+    "test rax, rax", "js 12f", "mov r12, rax",
+    // Seek to byte 15, then backwards four bytes relative to that position.
+    "mov eax, 7", "mov rcx, r12", "mov edx, 15", "xor r8d, r8d", "int 0x80",
+    "cmp rax, 15", "jne 12f",
+    "mov eax, 7", "mov rcx, r12", "mov rdx, -4", "mov r8d, 1", "int 0x80",
+    "cmp rax, 11", "jne 12f",
+    // A negative target must fail without changing where the next read starts.
+    "mov eax, 7", "mov rcx, r12", "mov rdx, -12", "int 0x80",
+    "cmp rax, -1", "jne 12f",
+    "movabs r13, {result}",
+    "mov eax, 4", "mov rcx, r12", "mov rdx, r13", "mov r8d, 7", "int 0x80",
+    "cmp rax, 7", "jne 12f",
+    // The end position is valid, and a read beginning there returns zero.
+    "mov eax, 7", "mov rcx, r12", "xor edx, edx", "mov r8d, 2", "int 0x80",
+    "cmp rax, 18", "jl 12f",
+    "mov eax, 4", "mov rcx, r12", "mov rdx, r13", "mov r8d, 1", "int 0x80",
+    "test rax, rax", "jnz 12f",
+    "mov eax, 2", "mov rcx, r13", "mov edx, 7", "int 0x80",
+    "cmp rax, 7", "jne 12f",
+    "mov ecx, 43", "jmp 13f",
+    "12:", "mov ecx, 2",
+    "13:", "mov eax, 1", "int 0x80", "ud2",
+    "rustic_seek_program_end:",
     ".globl rustic_job_start", ".globl rustic_job_end",
     "rustic_job_start:",
     "mov r12, rcx", "lea r13, [rcx + 40]", "movabs rbx, {file_name}",
@@ -318,6 +344,8 @@ unsafe extern "C" {
     static rustic_user_end: u8;
     static rustic_disk_program: u8;
     static rustic_disk_program_end: u8;
+    static rustic_seek_program: u8;
+    static rustic_seek_program_end: u8;
     static rustic_job_start: u8;
     static rustic_job_end: u8;
 }
@@ -331,6 +359,12 @@ pub fn image() -> &'static [u8] {
 pub fn disk_image() -> &'static [u8] {
     let entry = addr_of!(rustic_disk_program);
     let size = addr_of!(rustic_disk_program_end) as usize - entry as usize;
+    unsafe { core::slice::from_raw_parts(entry, size) }
+}
+
+pub fn seek_image() -> &'static [u8] {
+    let entry = addr_of!(rustic_seek_program);
+    let size = addr_of!(rustic_seek_program_end) as usize - entry as usize;
     unsafe { core::slice::from_raw_parts(entry, size) }
 }
 
@@ -530,6 +564,7 @@ extern "efiapi" fn syscall(first: usize, second: usize, third: usize, number: us
         4 => user_files::read(first, second, third),
         5 => user_files::close(first),
         6 => crate::machine::ticks() as usize,
+        7 => user_files::seek(first, second as isize, third),
         _ => usize::MAX,
     }
 }

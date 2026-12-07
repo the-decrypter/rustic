@@ -170,6 +170,13 @@ def verify_creation(vm, output, persistent=True):
     if b"jobs: task 1 exited 41" not in second_run or b"jobs: task 2 exited 42" not in second_run:
         raise RuntimeError(f"Reused task slots did not start with clean memory: {second_run!r}")
     verify_task_controls(vm)
+    for command, markers in (("sample seek", ("created /seek.elf",)),
+                             ("exec seek.elf", ("rustic.", "user exit code 43")),
+                             ("bg seek.elf", ("background ELF queued", "rustic.", "task 1 exited 43"))):
+        vm.type_text(command)
+        vm.key("ret")
+        for marker in markers:
+            vm.serial.expect(marker)
     vm.type_text("run")
     vm.key("ret")
     vm.serial.expect("hello from user mode")

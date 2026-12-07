@@ -122,3 +122,24 @@ pub fn close(descriptor: usize) -> usize {
     unsafe { handle.write(Handle::EMPTY) };
     0
 }
+
+pub fn seek(descriptor: usize, offset: isize, origin: usize) -> usize {
+    let Some(slot) = slot(descriptor) else {
+        return usize::MAX;
+    };
+    let handle = unsafe { &mut *slot };
+    let base = match origin {
+        0 => 0usize,
+        1 => handle.cursor,
+        2 => handle.len,
+        _ => return usize::MAX,
+    };
+    let Some(target) = base
+        .checked_add_signed(offset)
+        .filter(|&next| next <= handle.len)
+    else {
+        return usize::MAX;
+    };
+    handle.cursor = target;
+    target
+}

@@ -277,7 +277,8 @@ impl Shell {
                     }
                     "uptime" => self.record(format_args!("interrupt timer unavailable")),
                     "run" | "guard" | "limit" => self.run_user(input.trim(), storage),
-                    "sample" => self.write_sample(storage),
+                    "sample" => self.write_sample(storage, "demo.elf", user::disk_image()),
+                    "sample seek" => self.write_sample(storage, "seek.elf", user::seek_image()),
                     "jobs" => self.queue_jobs(),
                     "tasks" => self.list_tasks(),
                     "stop" => self.record(format_args!("stop <slot>")),
@@ -313,14 +314,14 @@ impl Shell {
         self.report_user(program, storage);
     }
 
-    fn write_sample(&mut self, storage: &mut Storage) {
+    fn write_sample(&mut self, storage: &mut Storage, name: &str, code: &[u8]) {
         let mut file = [0; FILE_BYTES];
-        let Some(size) = crate::elf::sample(user::disk_image(), &mut file) else {
+        let Some(size) = crate::elf::sample(code, &mut file) else {
             self.record(format_args!("could not build the sample executable"));
             return;
         };
-        match storage.create_file(ROOT, b"demo.elf", &file[..size]) {
-            Ok(_) => self.record(format_args!("created /demo.elf")),
+        match storage.create_file(ROOT, name.as_bytes(), &file[..size]) {
+            Ok(_) => self.record(format_args!("created /{name}")),
             Err(message) => self.record(format_args!(
                 "{}",
                 core::str::from_utf8(message).unwrap_or_default()

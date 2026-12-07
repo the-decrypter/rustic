@@ -1,6 +1,6 @@
 # Rustic Graphite handoff
 
-Graphite v0.20.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, interrupt-driven input, an ELF loader with read-only file access, and a bounded background user task queue.
+Graphite v0.21.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, interrupt-driven input, an ELF loader with read-only file access, and a bounded background user task queue.
 
 ## Implementation
 
@@ -36,6 +36,8 @@ The native ELF loader accepts ELF64, little-endian, x86-64 `ET_EXEC` files with 
 
 Call 3 opens a volume path with pointer and length in `rcx` and `rdx` and returns a read-only descriptor. Call 4 reads using the descriptor in `rcx`, a destination in `rdx`, and the requested byte count in `r8`. Read destinations must be within a writable user page. A successful read advances the cursor and returns its byte count, or zero at EOF. Call 5 closes the descriptor in `rcx`. Call 6 returns the current kernel timer tick count. Each invocation can open four handles. Invalid handles, paths, or buffers return `-1`, and user handles are cleared after exit.
 
+Call 7 seeks within an open descriptor. Put the descriptor in `rcx`, the signed byte offset in `rdx`, and the origin in `r8` (0 for start, 1 for current position, or 2 for end). It returns the new position, including EOF, or `-1` and leaves the position unchanged. It uses the descriptor's file snapshot.
+
 The VDI or raw data image is dedicated to Rustic. The IDE driver checks sector zero for the Rustic marker before issuing writes. The volume alternates between two checksummed snapshots and flushes data before publishing the new snapshot header. If the newest snapshot has damaged data, the prior valid one is used. If both fail validation, the disk is left intact and Files uses session storage. The snapshot format is specific to this development build.
 
 ## Verification
@@ -51,6 +53,8 @@ Both VM suites verify terminal output and exit code 91, a rejected syscall buffe
 The `jobs` smoke check requires two distinct background CR3 values, both separate from the foreground root. Both tasks must be interrupted and then exit with their own expected result. Each checks its writable data, stack, x87 operand, XMM register, and MXCSR after resuming. The test switches focus to Files before completion, runs the jobs again to confirm their memory starts clear, and starts a fresh foreground program that checks for clean registers. The `bg demo.elf` check observes preemption while the sample has an open descriptor and then verifies its output from both sides of the pause and its exit code. Files launches two instances of the stored ELF before either exits. Both must retain their own output and file-read state and exit successfully, while a third launch is rejected when the queue is full.
 
 Both VM suites also list two running tasks, stop one after preemption, reuse the freed slot for the disk-backed sample, and verify that the other task still completes.
+
+Both suites run the stored seek sample in the foreground and background. It exercises absolute, relative, and end-relative seek, confirms that a rejected seek leaves its position intact, reads the expected bytes, and confirms that reading at EOF returns zero.
 
 The Windows gate also tests booting from a GPT disk without a DVD when given a boot image. The QEMU check reopens a file from the separate Rustic data disk. The VirtualBox check converts the raw boot image to a VDI, boots it, and opens a folder in Files with a separate data VDI attached. The boot image has primary and backup GPT tables and a FAT32 EFI system partition. [UEFI media access specification](https://uefi.org/specs/UEFI/2.11/13_Protocols_Media_Access.html)
 

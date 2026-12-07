@@ -1,0 +1,153 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 960 600" role="img" aria-labelledby="title description">
+  <title id="title">Rustic Graphite compact desktop</title>
+  <desc id="description">A compact monochrome desktop with a thin system bar, a small Files window, a centered app shelf, and open wallpaper.</desc>
+  <defs>
+    <linearGradient id="wall" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#121212"/>
+      <stop offset=".48" stop-color="#323232"/>
+      <stop offset="1" stop-color="#121212"/>
+    </linearGradient>
+    <linearGradient id="face" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#646464" stop-opacity=".35"/>
+      <stop offset=".62" stop-color="#292929" stop-opacity=".31"/>
+      <stop offset="1" stop-color="#0d0d0d" stop-opacity=".74"/>
+    </linearGradient>
+    <linearGradient id="shelf" x2="0" y2="1">
+      <stop stop-color="#383838"/>
+      <stop offset="1" stop-color="#1a1a1a"/>
+    </linearGradient>
+    <filter id="grain" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency=".83" numOctaves="3" stitchTiles="stitch"/>
+      <feColorMatrix type="saturate" values="0"/>
+    </filter>
+    <filter id="shadow" x="-25%" y="-35%" width="150%" height="185%">
+      <feDropShadow dx="0" dy="7" stdDeviation="10" flood-color="#000" flood-opacity=".52"/>
+    </filter>
+    <clipPath id="window">
+      <rect x="292" y="178" width="376" height="225" rx="7"/>
+    </clipPath>
+    <path id="folder" d="M2 4h5l2 2h7v8H2z"/>
+    <path id="search" d="M10.5 10.5 14 14M12 7.5a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0Z"/>
+    <path id="qulty" d="M8 1.5 14.5 8 8 14.5 1.5 8Z M8 5v6M5 8h6"/>
+  </defs>
+
+  <rect width="960" height="600" fill="url(#wall)"/>
+  <path d="M-30 418 644-10h316v222L352 600H-30Z" fill="url(#face)"/>
+  <path d="M-30 418 644-10M352 600l608-388" fill="none" stroke="#b4b4b4" stroke-opacity=".15"/>
+  <path d="M520 600 960 320v280Z" fill="#111" opacity=".37"/>
+  <path d="M520 600 960 320" stroke="#8d8d8d" stroke-opacity=".18"/>
+  <rect width="960" height="600" filter="url(#grain)" opacity=".078"/>
+
+  <g font-family="Segoe UI, Arial, sans-serif" font-size="9.5" fill="#ededed">
+    <g aria-label="System bar">
+      <path d="M0 0h960v22H0Z" fill="#101010" fill-opacity=".9"/>
+      <path d="M0 22.5h960" stroke="#4a4a4a" stroke-opacity=".65"/>
+      <text x="12" y="14.5" font-size="10.5" font-weight="700">rustic.</text>
+      <path d="M53.5 6v10" stroke="#494949"/>
+      <text x="64" y="14.5" fill="#bbb">files</text>
+      <text x="480" y="14.5" text-anchor="middle" fill="#d1d1d1">sun 6 dec</text>
+      <g fill="none" stroke="#d4d4d4" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round">
+        <use href="#search" transform="translate(835 5) scale(.72)"/>
+        <use href="#qulty" transform="translate(855 5) scale(.75)"/>
+        <path d="M878 9q4-4 8 0m-6 2.4q2-2 4 0m-2 2.4h0"/>
+        <rect x="896" y="7.5" width="12" height="7" rx="1.4"/>
+        <path d="M910 10v2"/>
+      </g>
+      <rect x="898" y="9.5" width="7" height="3" rx=".5" fill="#d4d4d4"/>
+      <text x="947" y="14.5" text-anchor="end">9:02</text>
+    </g>
+
+    <g aria-label="Files window">
+      <rect x="292" y="178" width="376" height="225" rx="7" fill="#1b1b1b" filter="url(#shadow)"/>
+      <g clip-path="url(#window)">
+        <path d="M292 178h376v24H292Z" fill="#303030"/>
+        <path d="M292 202h98v201h-98Z" fill="#232323"/>
+        <path d="M292 202.5h376M390.5 202v201" stroke="#393939"/>
+      </g>
+      <rect x="292.5" y="178.5" width="375" height="224" rx="6.5" fill="none" stroke="#555"/>
+      <text x="304" y="193.5" font-weight="600">files</text>
+      <g fill="none" stroke="#bebebe" stroke-width="1" stroke-linecap="round">
+        <path d="M608 192.5h7m14-5h7v7h-7zm22 0 6 6m0-6-6 6"/>
+        <path d="m408 215-3.5 3.5 3.5 3.5m-3.5-3.5h9m160-3.5 4 3.5-4 3.5"/>
+      </g>
+      <text x="425" y="222" fill="#dadada">home</text>
+      <use href="#search" transform="translate(641 211) scale(.86)" fill="none" stroke="#bcbcbc" stroke-width="1.2"/>
+      <path d="M400 233.5h258" stroke="#383838"/>
+
+      <rect x="299" y="210" width="84" height="20" rx="4" fill="#3a3a3a"/>
+      <g fill="none" stroke="#bdbdbd" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
+        <path d="m307 219 4-3.5 4 3.5v4.5h-8Z"/>
+        <path d="M315 241a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm-4-2v2l1 1"/>
+        <use href="#folder" transform="translate(305 256) scale(.65)"/>
+        <path d="M311 277v7m-2.5-2.5 2.5 2.5 2.5-2.5m-7 5h9"/>
+        <path d="M307 299h8v7h-8Zm1 5 2-2 3 2"/>
+        <path d="M310 325v-6l5-1v6m-5 1c0 1.5-3 2-3 .5s3-2 3-.5Zm5-1c0 1.5-3 2-3 .5s3-2 3-.5Z"/>
+        <path d="M307 340h8v5h-8Zm2 2.5h0"/>
+        <path d="M307 360h8m-7 0 .5 6h5l.5-6m-4-2h2"/>
+      </g>
+      <g fill="#b6b6b6">
+        <text x="324" y="223" fill="#f5f5f5">home</text>
+        <text x="324" y="244">recent</text>
+        <text x="324" y="264">documents</text>
+        <text x="324" y="284">downloads</text>
+        <text x="324" y="304">pictures</text>
+        <text x="324" y="324">music</text>
+        <text x="324" y="344">storage</text>
+        <text x="324" y="364">trash</text>
+      </g>
+
+      <g text-anchor="middle" fill="#d4d4d4">
+        <g transform="translate(439 254)">
+          <use href="#folder" x="-9" fill="#767676" stroke="#a0a0a0" stroke-width=".8"/>
+          <text y="30">desktop</text>
+        </g>
+        <g transform="translate(507 254)">
+          <use href="#folder" x="-9" fill="#767676" stroke="#a0a0a0" stroke-width=".8"/>
+          <text y="30">documents</text>
+        </g>
+        <g transform="translate(575 254)">
+          <use href="#folder" x="-9" fill="#767676" stroke="#a0a0a0" stroke-width=".8"/>
+          <text y="30">downloads</text>
+        </g>
+        <g transform="translate(627 254)">
+          <use href="#folder" x="-9" fill="#767676" stroke="#a0a0a0" stroke-width=".8"/>
+          <text y="30">music</text>
+        </g>
+        <g transform="translate(439 314)">
+          <use href="#folder" x="-9" fill="#767676" stroke="#a0a0a0" stroke-width=".8"/>
+          <text y="30">pictures</text>
+        </g>
+        <g transform="translate(507 314)">
+          <use href="#folder" x="-9" fill="#767676" stroke="#a0a0a0" stroke-width=".8"/>
+          <text y="30">projects</text>
+        </g>
+      </g>
+      <path d="M391 381.5h276" stroke="#343434"/>
+      <text x="402" y="395" font-size="8.5" fill="#a8a8a8">6 folders</text>
+    </g>
+
+    <g aria-label="App shelf">
+      <rect x="382" y="555" width="196" height="33" rx="7" fill="url(#shelf)" stroke="#5c5c5c" filter="url(#shadow)"/>
+      <g fill="#292929" stroke="#515151">
+        <rect x="389" y="560" width="22" height="22" rx="4" fill="#666" stroke="#878787"/>
+        <rect x="416" y="560" width="22" height="22" rx="4"/>
+        <rect x="443" y="560" width="22" height="22" rx="4"/>
+        <rect x="470" y="560" width="22" height="22" rx="4"/>
+        <rect x="497" y="560" width="22" height="22" rx="4"/>
+        <rect x="524" y="560" width="22" height="22" rx="4"/>
+        <rect x="551" y="560" width="22" height="22" rx="4"/>
+      </g>
+      <g fill="none" stroke="#e2e2e2" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
+        <use href="#folder" transform="translate(393 564) scale(.78)"/>
+        <path d="M433 571a6 6 0 1 1-12 0 6 6 0 0 1 12 0Zm-12 0h12m-6-6q-5 6 0 12 5-6 0-12Z"/>
+        <path d="m449 567 4 4-4 4m6 0h4"/>
+        <path d="M476.5 568h9v7.5h-9Zm2-3h5l2 3h-9Z"/>
+        <path d="M504 565.5h8v11h-8Zm2 3h4m-4 2.5h4m-4 2.5h4"/>
+        <use href="#qulty" transform="translate(528 564) scale(.88)"/>
+        <path d="M562 564.5v3m0 7v3m-6.5-6.5h3m7 0h3m-11-4.5 2 2m5 5 2 2m-9 0 2-2m5-5 2-2"/>
+        <circle cx="562" cy="571" r="3.4"/>
+      </g>
+      <circle cx="400" cy="585" r="1" fill="#e8e8e8"/>
+    </g>
+  </g>
+</svg>

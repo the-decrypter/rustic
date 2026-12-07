@@ -4,6 +4,8 @@ use core::ptr::{addr_of, addr_of_mut};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::paging::{USER_CODE, USER_STACK_TOP};
+use crate::storage::Storage;
+use crate::user_files;
 
 const KERNEL_CODE: u16 = 0x08;
 const KERNEL_DATA: u16 = 0x10;
@@ -165,18 +167,73 @@ global_asm!(
     "rustic_disk_program:",
     "mov eax, 2",
     "lea rcx, [rip + 6f]",
-    "mov edx, 15",
+    "mov edx, 16",
     "int 0x80",
-    "cmp eax, 15",
+    "cmp eax, 16",
+    "jne 7f",
+    "mov eax, 3",
+    "lea rcx, [rip + 8f]",
+    "mov edx, 11",
+    "int 0x80",
+    "test rax, rax",
+    "js 7f",
+    "mov r12, rax",
+    "sub rsp, 32",
+    // A read into the executable page must fail and leave the file cursor at zero.
+    "mov eax, 4",
+    "mov rcx, r12",
+    "lea rdx, [rip + 6f]",
+    "mov r8d, 1",
+    "int 0x80",
+    "cmp rax, -1",
+    "jne 7f",
+    // Read in two operations to exercise the cursor, then write the joined bytes.
+    "mov eax, 4",
+    "mov rcx, r12",
+    "mov rdx, rsp",
+    "mov r8d, 8",
+    "int 0x80",
+    "cmp eax, 8",
+    "jne 7f",
+    "mov eax, 4",
+    "mov rcx, r12",
+    "lea rdx, [rsp + 8]",
+    "mov r8d, 10",
+    "int 0x80",
+    "cmp eax, 10",
+    "jne 7f",
+    "mov eax, 5",
+    "mov rcx, r12",
+    "int 0x80",
+    "test rax, rax",
+    "jne 7f",
+    "mov eax, 4",
+    "mov rcx, r12",
+    "mov rdx, rsp",
+    "mov r8d, 1",
+    "int 0x80",
+    "cmp rax, -1",
+    "jne 7f",
+    "mov eax, 2",
+    "mov rcx, rsp",
+    "mov edx, 18",
+    "int 0x80",
+    "cmp eax, 18",
     "jne 7f",
     "mov ecx, 42",
     "mov eax, 1",
     "int 0x80",
     "ud2",
     "7:",
+    "mov ecx, 2",
+    "mov eax, 1",
+    "int 0x80",
     "ud2",
     "6:",
     ".ascii \"hello from disk\"",
+    ".byte 10",
+    "8:",
+    ".ascii \"welcome.txt\"",
     "rustic_disk_program_end:",
     ".text",
 );
@@ -202,7 +259,7 @@ pub fn disk_image() -> &'static [u8] {
     unsafe { core::slice::from_raw_parts(entry, size) }
 }
 
-pub fn run(program: Program<'_>) -> Outcome {
+pub fn run(program: Program<'_>, volume: &Storage) -> Outcome {
     let offset_of = |entry: *const u8| entry as usize - addr_of!(rustic_user_start) as usize;
     let (image, offset, probe) = match program {
         Program::Demo => (image(), 0, 0),
@@ -221,7 +278,9 @@ pub fn run(program: Program<'_>) -> Outcome {
     }
     let deadline = crate::machine::ticks().saturating_add(crate::machine::TIMER_HZ / 2);
     DEADLINE.store(deadline, Ordering::Release);
+    let handles = user_files::attach(volume);
     let status = unsafe { enter(USER_CODE + offset, USER_STACK_TOP, probe) };
+    drop(handles);
     Outcome {
         status,
         output: unsafe { addr_of!(OUTPUT).read() },
@@ -258,6 +317,16 @@ extern "efiapi" fn capture_output(address: usize, count: usize) -> usize {
     count
 }
 
+extern "efiapi" fn syscall(first: usize, second: usize, third: usize, number: usize) -> usize {
+    match number {
+        2 => capture_output(first, second),
+        3 => user_files::open(first, second),
+        4 => user_files::read(first, second, third),
+        5 => user_files::close(first),
+        _ => usize::MAX,
+    }
+}
+
 #[unsafe(naked)]
 unsafe extern "efiapi" fn enter(_entry: usize, _stack: usize, _probe: usize) -> usize {
     naked_asm!(
@@ -276,11 +345,10 @@ pub(crate) extern "efiapi" fn syscall_entry() {
     naked_asm!(
         "test byte ptr [rsp+8], 3", "jz {fatal}",
         "cmp eax, 1", "jne 2f", "movzx eax, cl", "jmp {finish}",
-        "2:", "cmp eax, 2", "je 3f", "mov eax, 0x300", "jmp {finish}",
-        "3:", "push rcx", "push rdx", "push r8", "push r9", "push r10", "push r11", "push rbx",
-        "mov rbx, rsp", "and rsp, -16", "sub rsp, 32", "cld", "call {write}", "mov rsp, rbx",
+        "2:", "push rcx", "push rdx", "push r8", "push r9", "push r10", "push r11", "push rbx",
+        "mov rbx, rsp", "and rsp, -16", "sub rsp, 32", "mov r9, rax", "cld", "call {dispatch}", "mov rsp, rbx",
         "pop rbx", "pop r11", "pop r10", "pop r9", "pop r8", "pop rdx", "pop rcx", "iretq",
-        write = sym capture_output, finish = sym finish, fatal = sym crate::machine::exception_entry,
+        dispatch = sym syscall, finish = sym finish, fatal = sym crate::machine::exception_entry,
     );
 }
 

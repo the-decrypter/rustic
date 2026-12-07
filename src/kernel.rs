@@ -248,7 +248,7 @@ impl Shell {
                         self.record(format_args!("timer ticks {ticks}"));
                     }
                     "uptime" => self.record(format_args!("interrupt timer unavailable")),
-                    "run" | "guard" | "limit" => self.run_user(input.trim()),
+                    "run" | "guard" | "limit" => self.run_user(input.trim(), storage),
                     "sample" => self.write_sample(storage),
                     "exec" => self.record(format_args!("exec <path>")),
                     command if command.starts_with("exec ") => {
@@ -262,7 +262,7 @@ impl Shell {
         }
     }
 
-    fn run_user(&mut self, command: &str) {
+    fn run_user(&mut self, command: &str, storage: &Storage) {
         if !self.user_ready || !self.timer_online {
             self.record(format_args!("user mode or runtime timer unavailable"));
             return;
@@ -272,7 +272,7 @@ impl Shell {
             "limit" => user::Program::Spin,
             _ => user::Program::Demo,
         };
-        self.report_user(program);
+        self.report_user(program, storage);
     }
 
     fn write_sample(&mut self, storage: &mut Storage) {
@@ -303,11 +303,11 @@ impl Shell {
             self.record(format_args!("unsupported or invalid ELF executable"));
             return;
         };
-        self.report_user(user::Program::File(program));
+        self.report_user(user::Program::File(program), storage);
     }
 
-    fn report_user(&mut self, program: user::Program<'_>) {
-        let outcome = user::run(program);
+    fn report_user(&mut self, program: user::Program<'_>, storage: &Storage) {
+        let outcome = user::run(program, storage);
         for line in outcome.output().lines() {
             self.record(format_args!("{line}"));
         }

@@ -155,7 +155,7 @@ def verify_elf_launch(vm):
     for command, expected in (("exec welcome.txt", ("unsupported or invalid ELF executable",)),
                               ("sample", ("created /demo.elf",)),
                               ("sample", ("name already exists",)),
-                              ("exec demo.elf", ("hello from disk", "user exit code 42")),
+                              ("exec demo.elf", ("hello from disk", "Welcome to rustic.", "user exit code 42")),
                               ("run", ("hello from user mode", "user exit code 91"))):
         vm.type_text(command)
         vm.key("ret")

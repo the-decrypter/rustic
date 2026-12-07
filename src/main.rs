@@ -14,6 +14,7 @@ mod memory;
 mod paging;
 mod storage;
 mod user;
+mod user_files;
 mod windows;
 
 use core::ffi::c_void;

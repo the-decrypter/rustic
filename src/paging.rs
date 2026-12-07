@@ -133,6 +133,22 @@ pub fn copy_user_bytes(address: usize, destination: &mut [u8]) -> bool {
     true
 }
 
+pub fn write_user_bytes(address: usize, bytes: &[u8]) -> bool {
+    let stack = USER_STACK_TOP - PAGE_BYTES;
+    if address < stack
+        || address
+            .checked_add(bytes.len())
+            .is_none_or(|end| end > USER_STACK_TOP)
+    {
+        return false;
+    }
+    let backing = unsafe { addr_of_mut!(TABLES.user_stack).cast::<u8>() };
+    unsafe {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), backing.add(address - stack), bytes.len())
+    };
+    true
+}
+
 struct Map<'a> {
     tables: &'a mut Tables,
     used: usize,

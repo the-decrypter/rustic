@@ -13,15 +13,17 @@ const TSS_SELECTOR: u16 = 0x28;
 const IRQ_STACK_BYTES: usize = 32 * 1024;
 pub const PAGE_FAULT: usize = 0x100;
 pub const TIMED_OUT: usize = 0x400;
+pub const USER_FAULT: usize = 0x500;
 const OUTPUT_CAPACITY: usize = 128;
 pub(crate) static DEADLINE: AtomicU64 = AtomicU64::new(0);
 static mut OUTPUT: [u8; OUTPUT_CAPACITY] = [0; OUTPUT_CAPACITY];
 static mut OUTPUT_LEN: usize = 0;
 
-pub enum Program {
+pub enum Program<'a> {
     Demo,
     Guard,
     Spin,
+    File(crate::elf::Executable<'a>),
 }
 
 pub struct Outcome {
@@ -158,6 +160,24 @@ global_asm!(
     "pause",
     "jmp 5b",
     "rustic_user_end:",
+    ".globl rustic_disk_program",
+    ".globl rustic_disk_program_end",
+    "rustic_disk_program:",
+    "mov eax, 2",
+    "lea rcx, [rip + 6f]",
+    "mov edx, 15",
+    "int 0x80",
+    "cmp eax, 15",
+    "jne 7f",
+    "mov ecx, 42",
+    "mov eax, 1",
+    "int 0x80",
+    "ud2",
+    "7:",
+    "ud2",
+    "6:",
+    ".ascii \"hello from disk\"",
+    "rustic_disk_program_end:",
     ".text",
 );
 
@@ -166,6 +186,8 @@ unsafe extern "C" {
     static rustic_user_guard: u8;
     static rustic_user_spin: u8;
     static rustic_user_end: u8;
+    static rustic_disk_program: u8;
+    static rustic_disk_program_end: u8;
 }
 
 pub fn image() -> &'static [u8] {
@@ -174,16 +196,25 @@ pub fn image() -> &'static [u8] {
     unsafe { core::slice::from_raw_parts(entry, size) }
 }
 
-pub fn run(program: Program) -> Outcome {
-    let (entry, probe) = match program {
-        Program::Demo => (addr_of!(rustic_user_start), 0),
+pub fn disk_image() -> &'static [u8] {
+    let entry = addr_of!(rustic_disk_program);
+    let size = addr_of!(rustic_disk_program_end) as usize - entry as usize;
+    unsafe { core::slice::from_raw_parts(entry, size) }
+}
+
+pub fn run(program: Program<'_>) -> Outcome {
+    let offset_of = |entry: *const u8| entry as usize - addr_of!(rustic_user_start) as usize;
+    let (image, offset, probe) = match program {
+        Program::Demo => (image(), 0, 0),
         Program::Guard => (
-            addr_of!(rustic_user_guard),
+            image(),
+            offset_of(addr_of!(rustic_user_guard)),
             addr_of!(KERNEL_SENTINEL) as usize,
         ),
-        Program::Spin => (addr_of!(rustic_user_spin), 0),
+        Program::Spin => (image(), offset_of(addr_of!(rustic_user_spin)), 0),
+        Program::File(file) => (file.bytes, file.entry_offset, 0),
     };
-    let offset = entry as usize - addr_of!(rustic_user_start) as usize;
+    crate::paging::install_user_image(image);
     crate::paging::reset_user_stack();
     unsafe {
         OUTPUT_LEN = 0;
@@ -269,6 +300,21 @@ pub(crate) extern "efiapi" fn protection_fault_entry() {
         finish = sym finish, fatal = sym crate::machine::exception_entry,
     );
 }
+
+macro_rules! user_exception {
+    ($handler:ident, $offset:literal) => {
+        #[unsafe(naked)]
+        pub(crate) extern "efiapi" fn $handler() {
+            naked_asm!(
+                "test byte ptr [rsp+{cs_offset}], 3", "jz {fatal}", "mov eax, {status}", "jmp {finish}",
+                cs_offset = const $offset, status = const USER_FAULT,
+                finish = sym finish, fatal = sym crate::machine::exception_entry,
+            );
+        }
+    };
+}
+user_exception!(user_fault_entry, 8);
+user_exception!(user_fault_with_error_entry, 16);
 
 #[unsafe(naked)]
 pub(crate) extern "efiapi" fn finish() {

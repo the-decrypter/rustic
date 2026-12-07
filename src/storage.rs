@@ -285,6 +285,39 @@ impl Storage {
             })
     }
 
+    pub fn file_at(&self, path: &[u8]) -> Option<&[u8]> {
+        let mut id = ROOT;
+        for name in path
+            .split(|&byte| byte == b'/')
+            .filter(|name| !name.is_empty())
+        {
+            if self.entry(id).kind != Kind::Folder {
+                return None;
+            }
+            id = self
+                .children(id)
+                .find(|&child| self.entry(child).name().eq_ignore_ascii_case(name))?;
+        }
+        let entry = self.entry(id);
+        (entry.kind == Kind::File).then(|| entry.data())
+    }
+
+    pub fn create_file(
+        &mut self,
+        parent: Id,
+        name: &[u8],
+        data: &[u8],
+    ) -> Result<Id, &'static [u8]> {
+        if data.len() > FILE_BYTES {
+            return Err(b"file is too large");
+        }
+        let id = self.insert(parent, name, Kind::File)?;
+        self.entries[id].data[..data.len()].copy_from_slice(data);
+        self.entries[id].data_len = data.len();
+        self.commit(id, Entry::EMPTY)?;
+        Ok(id)
+    }
+
     fn check_name(
         &self,
         folder: Id,

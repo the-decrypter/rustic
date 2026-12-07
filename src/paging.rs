@@ -94,6 +94,16 @@ pub fn reset_user_stack() {
     unsafe { core::ptr::write_bytes(stack, 0, PAGE_BYTES) };
 }
 
+pub fn install_user_image(image: &[u8]) {
+    assert!(!image.is_empty() && image.len() <= PAGE_BYTES);
+    let code = unsafe { addr_of_mut!(TABLES.user_code).cast::<u8>() };
+    unsafe {
+        core::ptr::copy_nonoverlapping(image.as_ptr(), code, image.len());
+        code.add(image.len())
+            .write_bytes(0, PAGE_BYTES - image.len());
+    }
+}
+
 pub fn copy_user_bytes(address: usize, destination: &mut [u8]) -> bool {
     let end = match address.checked_add(destination.len()) {
         Some(end) => end,

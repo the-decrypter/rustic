@@ -9,6 +9,7 @@ use crate::irq_input;
 use crate::machine::{self, Event, Input, Key};
 use crate::memory::FramePool;
 use crate::paging;
+use crate::storage::{FILE_BYTES, ROOT, Storage};
 use crate::user;
 use crate::windows::App;
 
@@ -118,7 +119,7 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
                                 Action::None
                             }
                             Some(App::Terminal) => {
-                                shell.handle(key);
+                                shell.handle(key, &mut files.storage);
                                 Action::None
                             }
                             None => continue,
@@ -134,7 +135,7 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
                 desktop.fit_files(&mut files);
                 desktop.render(damage, &files, &shell.history, shell.line());
             } else if let Event::Key(key) = event {
-                shell.handle(key);
+                shell.handle(key, &mut files.storage);
             }
             continue;
         }
@@ -148,7 +149,7 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
             machine::idle(timer_online, input.interrupt_driven);
             continue;
         };
-        shell.handle(key);
+        shell.handle(key, &mut files.storage);
         if let Some(desktop) = &desktop {
             if let Some(rect) = desktop.rect(App::Terminal) {
                 desktop.render(rect, &files, &shell.history, shell.line());
@@ -195,7 +196,7 @@ impl Shell {
         machine::log(format_args!("{args}\n"));
     }
 
-    fn handle(&mut self, key: Key) {
+    fn handle(&mut self, key: Key, storage: &mut Storage) {
         match key {
             Key::Character(byte) if self.len < self.input.len() => {
                 self.input[self.len] = byte;
@@ -219,7 +220,7 @@ impl Shell {
                     "" => {}
                     "help" => {
                         self.record(format_args!("help about memory uptime input clear"));
-                        self.record(format_args!("run  guard  limit"));
+                        self.record(format_args!("run guard limit sample exec"));
                         self.record(format_args!("f1 terminal  f2 files"));
                     }
                     "about" => self.record(format_args!(
@@ -248,6 +249,11 @@ impl Shell {
                     }
                     "uptime" => self.record(format_args!("interrupt timer unavailable")),
                     "run" | "guard" | "limit" => self.run_user(input.trim()),
+                    "sample" => self.write_sample(storage),
+                    "exec" => self.record(format_args!("exec <path>")),
+                    command if command.starts_with("exec ") => {
+                        self.exec_file(storage, command[5..].trim())
+                    }
                     _ => self.record(format_args!("unknown command")),
                 }
                 machine::log(format_args!("> "));
@@ -266,6 +272,41 @@ impl Shell {
             "limit" => user::Program::Spin,
             _ => user::Program::Demo,
         };
+        self.report_user(program);
+    }
+
+    fn write_sample(&mut self, storage: &mut Storage) {
+        let mut file = [0; FILE_BYTES];
+        let Some(size) = crate::elf::sample(user::disk_image(), &mut file) else {
+            self.record(format_args!("could not build the sample executable"));
+            return;
+        };
+        match storage.create_file(ROOT, b"demo.elf", &file[..size]) {
+            Ok(_) => self.record(format_args!("created /demo.elf")),
+            Err(message) => self.record(format_args!(
+                "{}",
+                core::str::from_utf8(message).unwrap_or_default()
+            )),
+        }
+    }
+
+    fn exec_file(&mut self, storage: &Storage, path: &str) {
+        if !self.user_ready || !self.timer_online {
+            self.record(format_args!("user mode or runtime timer unavailable"));
+            return;
+        }
+        let Some(bytes) = storage.file_at(path.as_bytes()) else {
+            self.record(format_args!("executable file not found"));
+            return;
+        };
+        let Some(program) = crate::elf::load(bytes) else {
+            self.record(format_args!("unsupported or invalid ELF executable"));
+            return;
+        };
+        self.report_user(user::Program::File(program));
+    }
+
+    fn report_user(&mut self, program: user::Program<'_>) {
         let outcome = user::run(program);
         for line in outcome.output().lines() {
             self.record(format_args!("{line}"));
@@ -273,6 +314,8 @@ impl Shell {
         let status = outcome.status;
         if status == user::TIMED_OUT {
             self.record(format_args!("user program timed out"));
+        } else if status == user::USER_FAULT {
+            self.record(format_args!("user program stopped on an exception"));
         } else if status & !0xff == user::PAGE_FAULT && status & 7 == 5 {
             self.record(format_args!("kernel memory denied to user mode"));
         } else {

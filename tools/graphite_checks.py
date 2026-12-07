@@ -119,6 +119,7 @@ def verify_creation(vm, output, persistent=True):
         vm.key("ret")
         for marker in expected:
             vm.serial.expect(marker)
+    verify_elf_launch(vm)
     vm.screenshot(output / "graphite-windows.png")
 
     vm.key("f3")
@@ -148,6 +149,18 @@ def verify_timer(vm):
     after = sample()
     if after - before < 35:
         raise RuntimeError(f"Kernel clock advanced only {after - before} ticks while waiting")
+
+
+def verify_elf_launch(vm):
+    for command, expected in (("exec welcome.txt", ("unsupported or invalid ELF executable",)),
+                              ("sample", ("created /demo.elf",)),
+                              ("sample", ("name already exists",)),
+                              ("exec demo.elf", ("hello from disk", "user exit code 42")),
+                              ("run", ("hello from user mode", "user exit code 91"))):
+        vm.type_text(command)
+        vm.key("ret")
+        for marker in expected:
+            vm.serial.expect(marker)
 
 
 def verify_transfers(vm):
@@ -265,3 +278,6 @@ def verify_snapshot(path: Path):
         name in (b"Note.txt", b"trash.txt") for _, name in entries
     ):
         raise RuntimeError(f"Unexpected persisted transfers: {found}")
+    _, kind, binary = entries[0, b"demo.elf"]
+    if kind != 2 or not binary.startswith(b"\x7fELF\x02\x01\x01"):
+        raise RuntimeError("The executable file was not persisted as an ELF image")

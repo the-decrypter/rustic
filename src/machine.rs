@@ -105,6 +105,8 @@ pub fn install_idt() {
     let table = addr_of_mut!(IDT).cast::<Gate>();
     for index in 0..256 {
         let entry = match index {
+            0 | 1 | 3..=7 | 9 | 16 | 19 | 20 | 28 => crate::user::user_fault_entry as *const (),
+            10..=12 | 17 | 21 | 29 | 30 => crate::user::user_fault_with_error_entry as *const (),
             13 => crate::user::protection_fault_entry as *const (),
             14 => crate::user::page_fault_entry as *const (),
             0x80 => crate::user::syscall_entry as *const (),

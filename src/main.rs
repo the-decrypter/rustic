@@ -3,6 +3,7 @@
 
 mod boot;
 mod disk;
+mod elf;
 mod files;
 mod framebuffer;
 mod graphite;

@@ -4,6 +4,9 @@ from pathlib import Path
 import re
 import struct
 import time
+from zipfile import ZipFile
+
+from export_data_disk import export
 
 
 CONTENT = b"Rustic saves text."
@@ -486,6 +489,7 @@ def verify_snapshot(path: Path):
     _, kind, contents = entries[projects, b"made.txt"]
     if kind != 2 or contents != UPDATED_CONTENT:
         raise RuntimeError(f"The native program's file was not persisted in its folder: {contents!r}")
+    verify_export(path, f"home/{VOLUME_NAME}/{ARCHIVE}/{FINAL_NAME}", CONTENT)
 
 
 def unpack_program_count(binary):
@@ -522,6 +526,7 @@ def verify_large_snapshot(path: Path):
     _, kind, binary = entries[projects, b"zhost.elf"]
     if kind != 2 or len(binary) <= 480 or unpack_program_count(binary) != 2:
         raise RuntimeError("The multi-sector ELF was not persisted")
+    verify_export(path, "home/projects/big.txt", b"x" + LARGE_CONTENT)
 
 
 def verify_migrated(vm, edited=False):
@@ -548,3 +553,12 @@ def verify_migrated_snapshot(path: Path):
     _, kind, data = entries[0, b"welcome.txt"]
     if kind != 2 or data != b"x" + welcome:
         raise RuntimeError("The migrated volume did not persist the edit")
+    verify_export(path, "home/welcome.txt", b"x" + welcome)
+
+
+def verify_export(path, name, expected):
+    archive_path = path.with_suffix(".zip")
+    export(path, archive_path)
+    with ZipFile(archive_path) as archive:
+        if archive.read(name) != expected:
+            raise RuntimeError(f"The Windows export changed file contents for {name}")

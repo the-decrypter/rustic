@@ -1,6 +1,6 @@
 # Rustic Graphite handoff
 
-Graphite v0.29.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, interrupt-driven input, an ELF loader with read-only file access, and a bounded background user task queue.
+Graphite v0.30.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, interrupt-driven input, an ELF loader with read-only file access, and a bounded background user task queue.
 
 ## Implementation
 
@@ -52,6 +52,8 @@ Version 1 volumes use one sector per directory record, a maximum 480-byte file, 
 
 `tools/migrate_data_disk.py` copies a raw V1 disk to a new V2 image. It validates each snapshot's checksum, file metadata, duplicate names, and directory ancestry. Valid banks retain their sequence numbers and entry slots. An older valid bank can be migrated when its peer is damaged. A damaged image with no valid bank is refused.
 
+`tools/export_data_disk.py` uses the same validator to read either format. It exports the newest valid snapshot into a new ZIP, retaining the exact saved path names, empty directories, and file bytes under `home`. No image or existing ZIP is modified.
+
 `tools/make_user_elf.py` packages flat x86-64 code for these addresses outside the kernel build. `tools/make_data_disk.py --file` inserts host files into the first valid snapshot of a fresh raw image alongside the usual starter files. VirtualBox setup accepts the image with `-DataImage` and converts it to a separate writable VDI. An empty invocation of the data tool still creates an unseeded disk.
 
 ## Verification
@@ -83,6 +85,8 @@ The same gate verifies IDENTIFY capacity, reads a known sector at LBA 8191 and c
 The gate exercises legacy volumes in the main suites and attaches a separate version 2 volume in both VMs. It edits a multi-sector text file, reopens it after a cold boot, compares exact bytes on disk, and runs an ELF larger than the version 1 limit.
 
 Both suites also boot a migrated copy, edit an existing document, run a migrated program, and verify the edit across a cold boot. The Windows gate checks that the original and reusable migrated seed images retain their hashes. A host check also covers dual-snapshot preservation, corruption fallback, and overwrite refusal.
+
+After the V1, V2 and migrated test guests save files, the harness exports those volumes and compares written files with the expected archive bytes. The host fixtures check newest-snapshot selection, fallback to an older bank and preservation of original image and archive hashes.
 
 The Windows gate also tests booting from a GPT disk without a DVD when given a boot image. The QEMU check reopens a file from the separate Rustic data disk. The VirtualBox check converts the raw boot image to a VDI, boots it, and opens a folder in Files with a separate data VDI attached. The boot image has primary and backup GPT tables and a FAT32 EFI system partition. [UEFI media access specification](https://uefi.org/specs/UEFI/2.11/13_Protocols_Media_Access.html)
 

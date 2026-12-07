@@ -3,9 +3,12 @@
 from hashlib import sha256
 from pathlib import Path
 import sys
+from zipfile import ZipFile
 
+from export_data_disk import export
 from make_data_disk import BANKS, CAPACITY, SECTOR, encode_entry, encode_snapshot, write_image
-from migrate_data_disk import decode_snapshot, migrate
+from migrate_data_disk import migrate
+from read_data_disk import decode_snapshot
 
 
 def snapshots(output):
@@ -64,6 +67,24 @@ def verify(folder):
     expected_failure(lambda: migrate(invalid, refused), ValueError)
     if refused.exists():
         raise RuntimeError("Migration produced output from an invalid snapshot")
+
+    for source, sequence, contents in ((input_file, 9, updated[3]), (output, 9, updated[3]), (fallback, 8, note[3])):
+        archive = source.with_suffix(".zip")
+        before = sha256(source.read_bytes()).digest()
+        if export(source, archive) != sequence:
+            raise RuntimeError("Export did not select the newest valid snapshot")
+        with ZipFile(archive) as saved:
+            if saved.namelist() != ["home/", "home/Letters/", "home/Letters/Mixed Case.txt"]:
+                raise RuntimeError("Export changed the directory or filename")
+            if saved.read("home/Letters/Mixed Case.txt") != contents:
+                raise RuntimeError("Export changed the file bytes")
+        original_zip = sha256(archive.read_bytes()).digest()
+        expected_failure(lambda: export(source, archive), FileExistsError)
+        if sha256(source.read_bytes()).digest() != before or sha256(archive.read_bytes()).digest() != original_zip:
+            raise RuntimeError("Export modified an existing input or output")
+    expected_failure(lambda: export(invalid, refused), ValueError)
+    if refused.exists():
+        raise RuntimeError("Export created an archive from an invalid volume")
     print("Passed dual-snapshot preservation, fallback, invalid source and overwrite checks")
 
 

@@ -2,7 +2,7 @@ use core::marker::PhantomData;
 use core::ptr::{addr_of, addr_of_mut, null};
 
 use crate::paging;
-use crate::storage::{FILE_BYTES, NAME, ROOT, Storage, valid_name};
+use crate::storage::{FILE_BYTES, Storage, valid_name};
 
 const FIRST_FD: usize = 3;
 const HANDLE_COUNT: usize = 4;
@@ -32,19 +32,19 @@ pub(crate) struct FileTable {
 }
 
 pub(crate) struct PendingCreate {
-    name: [u8; NAME],
-    name_len: usize,
+    path: [u8; PATH_BYTES],
+    path_len: usize,
     bytes: [u8; FILE_BYTES],
     len: usize,
 }
 
 impl PendingCreate {
-    pub fn name(&self) -> &[u8] {
-        &self.name[..self.name_len]
+    pub fn path(&self) -> &[u8] {
+        &self.path[..self.path_len]
     }
 
     pub fn commit(&self, volume: &mut Storage) -> Result<(), &'static [u8]> {
-        volume.create_file(ROOT, self.name(), &self.bytes[..self.len])?;
+        volume.create_file_at(self.path(), &self.bytes[..self.len])?;
         Ok(())
     }
 }
@@ -172,24 +172,28 @@ pub fn seek(descriptor: usize, offset: isize, origin: usize) -> usize {
     target
 }
 
-pub fn stage_create(address: usize, name_len: usize, len: usize) -> usize {
-    if !(1..=NAME).contains(&name_len) || len > FILE_BYTES {
+pub fn stage_create(address: usize, path_len: usize, len: usize) -> usize {
+    if !(1..=PATH_BYTES).contains(&path_len) || len > FILE_BYTES {
         return usize::MAX;
     }
-    let Some(data_address) = address.checked_add(name_len) else {
+    let Some(data_address) = address.checked_add(path_len) else {
         return usize::MAX;
     };
     let files = unsafe { &mut *HANDLES };
     let mut create = PendingCreate {
-        name: [0; NAME],
-        name_len,
+        path: [0; PATH_BYTES],
+        path_len,
         bytes: [0; FILE_BYTES],
         len,
     };
-    let name = &mut create.name[..name_len];
+    let path = &mut create.path[..path_len];
     if files.create.is_some()
-        || !paging::copy_user_bytes(address, name)
-        || !valid_name(name)
+        || !paging::copy_user_bytes(address, path)
+        || path.last() == Some(&b'/')
+        || !path
+            .split(|&byte| byte == b'/')
+            .filter(|part| !part.is_empty())
+            .all(valid_name)
         || (len != 0 && !paging::copy_user_bytes(data_address, &mut create.bytes[..len]))
     {
         return usize::MAX;

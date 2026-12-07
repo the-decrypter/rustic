@@ -96,12 +96,11 @@ fn write_segment(
     header[48..56].copy_from_slice(&16u64.to_le_bytes());
 }
 
-pub fn sample(code: &[u8], file: &mut [u8; FILE_BYTES]) -> Option<usize> {
-    let data = b"welcome.txt";
+pub fn sample(code: &[u8], data: &[u8], file: &mut [u8; FILE_BYTES]) -> Option<usize> {
     let code_end = SAMPLE_OFFSET.checked_add(code.len())?;
     let data_offset = code_end.checked_next_multiple_of(16)?;
     let size = data_offset.checked_add(data.len())?;
-    if code.is_empty() || size > file.len() {
+    if code.is_empty() || data.len() > DATA_MEMORY_BYTES || size > file.len() {
         return None;
     }
     let mut write = |offset: usize, value: &[u8]| {

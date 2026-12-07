@@ -290,6 +290,11 @@ impl Storage {
     }
 
     pub fn file_entry_at(&self, path: &[u8]) -> Option<&Entry> {
+        let entry = self.entry(self.resolve(path)?);
+        (entry.kind == Kind::File).then_some(entry)
+    }
+
+    fn resolve(&self, path: &[u8]) -> Option<Id> {
         let mut id = ROOT;
         for name in path
             .split(|&byte| byte == b'/')
@@ -302,8 +307,19 @@ impl Storage {
                 .children(id)
                 .find(|&child| self.entry(child).name().eq_ignore_ascii_case(name))?;
         }
-        let entry = self.entry(id);
-        (entry.kind == Kind::File).then_some(entry)
+        Some(id)
+    }
+
+    pub fn create_file_at(&mut self, path: &[u8], data: &[u8]) -> Result<Id, &'static [u8]> {
+        let (directory, name) = match path.iter().rposition(|&byte| byte == b'/') {
+            Some(split) => (&path[..split], &path[split + 1..]),
+            None => (&[][..], path),
+        };
+        let parent = self
+            .resolve(directory)
+            .filter(|&id| self.entry(id).kind == Kind::Folder)
+            .ok_or(b"destination folder not found" as &[u8])?;
+        self.create_file(parent, name, data)
     }
 
     pub fn create_file(

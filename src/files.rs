@@ -107,6 +107,15 @@ impl Files {
         list.ids[..list.len].get(self.selected).copied()
     }
 
+    pub fn preserve_selection<T>(&mut self, change: impl FnOnce(&mut Storage) -> T) -> T {
+        let selected = self.selected_id();
+        let result = change(&mut self.storage);
+        if let Some(id) = selected {
+            self.find(id);
+        }
+        result
+    }
+
     pub fn fit(&mut self, rows: usize) {
         self.selected = self.selected.min(self.listing().len.saturating_sub(1));
         let rows = rows.max(1);

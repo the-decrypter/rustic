@@ -9,7 +9,7 @@ use crate::irq_input;
 use crate::machine::{self, Event, Input, Key};
 use crate::memory::FramePool;
 use crate::paging;
-use crate::storage::{Entry, FILE_BYTES, ROOT, Storage};
+use crate::storage::{Entry, FILE_BYTES, ROOT};
 use crate::user;
 use crate::windows::App;
 
@@ -128,7 +128,7 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
                                 Action::None
                             }
                             Some(App::Terminal) => {
-                                shell.handle(key, &mut files.storage);
+                                shell.handle(key, &mut files);
                                 Action::None
                             }
                             None => continue,
@@ -155,7 +155,7 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
                 desktop.fit_files(&mut files);
                 desktop.render(damage, &files, &shell.history, shell.line());
             } else if let Event::Key(key) = event {
-                shell.handle(key, &mut files.storage);
+                shell.handle(key, &mut files);
             }
             continue;
         }
@@ -166,17 +166,19 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
             _ => None,
         };
         let Some(key) = key else {
-            if shell.advance_jobs(&mut files.storage) {
-                if let Some(desktop) = &desktop {
+            if shell.advance_jobs(&mut files) {
+                if let Some(desktop) = &mut desktop {
+                    desktop.fit_files(&mut files);
                     desktop.render(desktop.full(), &files, &shell.history, shell.line());
                 }
             }
             machine::idle(timer_online, input.interrupt_driven);
             continue;
         };
-        shell.handle(key, &mut files.storage);
-        if let Some(desktop) = &desktop {
+        shell.handle(key, &mut files);
+        if let Some(desktop) = &mut desktop {
             if matches!(key, Key::Enter) {
+                desktop.fit_files(&mut files);
                 desktop.render(desktop.full(), &files, &shell.history, shell.line());
             } else if let Some(rect) = desktop.rect(App::Terminal) {
                 desktop.render(rect, &files, &shell.history, shell.line());
@@ -225,7 +227,7 @@ impl Shell {
         machine::log(format_args!("{args}\n"));
     }
 
-    fn handle(&mut self, key: Key, storage: &mut Storage) {
+    fn handle(&mut self, key: Key, files: &mut Files) {
         match key {
             Key::Character(byte) if self.len < self.input.len() => {
                 self.input[self.len] = byte;
@@ -278,12 +280,25 @@ impl Shell {
                         self.record(format_args!("timer ticks {ticks}"));
                     }
                     "uptime" => self.record(format_args!("interrupt timer unavailable")),
-                    "run" | "guard" | "limit" => self.run_user(input.trim(), storage),
-                    "sample" => self.write_sample(storage, "demo.elf", user::disk_image()),
-                    "sample seek" => self.write_sample(storage, "seek.elf", user::seek_image()),
-                    "sample create" => {
-                        self.write_sample(storage, "create.elf", user::create_image())
+                    "run" | "guard" | "limit" => self.run_user(input.trim(), files),
+                    "sample" => {
+                        self.write_sample(files, "demo.elf", user::disk_image(), b"welcome.txt")
                     }
+                    "sample seek" => {
+                        self.write_sample(files, "seek.elf", user::seek_image(), b"welcome.txt")
+                    }
+                    "sample create" => self.write_sample(
+                        files,
+                        "create.elf",
+                        user::create_image(),
+                        b"\x08made.txtnative file from Rustic",
+                    ),
+                    "sample folder" => self.write_sample(
+                        files,
+                        "folder.elf",
+                        user::create_image(),
+                        b"\x11projects/made.txtnative file from Rustic",
+                    ),
                     "jobs" => self.queue_jobs(),
                     "tasks" => self.list_tasks(),
                     "stop" => self.record(format_args!("stop <slot>")),
@@ -293,10 +308,10 @@ impl Shell {
                     "exec" => self.record(format_args!("exec <path>")),
                     "bg" => self.record(format_args!("bg <path>")),
                     command if command.starts_with("exec ") => {
-                        self.exec_file(storage, command[5..].trim(), false)
+                        self.exec_file(files, command[5..].trim(), false)
                     }
                     command if command.starts_with("bg ") => {
-                        self.exec_file(storage, command[3..].trim(), true)
+                        self.exec_file(files, command[3..].trim(), true)
                     }
                     _ => self.record(format_args!("unknown command")),
                 }
@@ -306,7 +321,7 @@ impl Shell {
         }
     }
 
-    fn run_user(&mut self, command: &str, storage: &mut Storage) {
+    fn run_user(&mut self, command: &str, files: &mut Files) {
         if !self.user_ready || !self.timer_online {
             self.record(format_args!("user mode or runtime timer unavailable"));
             return;
@@ -316,17 +331,19 @@ impl Shell {
             "limit" => user::Program::Spin,
             _ => user::Program::Demo,
         };
-        let outcome = user::run(program, storage);
-        self.report_user(outcome, storage);
+        let outcome = user::run(program, &files.storage);
+        self.report_user(outcome, files);
     }
 
-    fn write_sample(&mut self, storage: &mut Storage, name: &str, code: &[u8]) {
+    fn write_sample(&mut self, files: &mut Files, name: &str, code: &[u8], data: &[u8]) {
         let mut file = [0; FILE_BYTES];
-        let Some(size) = crate::elf::sample(code, &mut file) else {
+        let Some(size) = crate::elf::sample(code, data, &mut file) else {
             self.record(format_args!("could not build the sample executable"));
             return;
         };
-        match storage.create_file(ROOT, name.as_bytes(), &file[..size]) {
+        match files
+            .preserve_selection(|storage| storage.create_file(ROOT, name.as_bytes(), &file[..size]))
+        {
             Ok(_) => self.record(format_args!("created /{name}")),
             Err(message) => self.record(format_args!(
                 "{}",
@@ -335,12 +352,12 @@ impl Shell {
         }
     }
 
-    fn exec_file(&mut self, storage: &mut Storage, path: &str, background: bool) {
+    fn exec_file(&mut self, files: &mut Files, path: &str, background: bool) {
         if !self.user_ready || !self.timer_online {
             self.record(format_args!("user mode or runtime timer unavailable"));
             return;
         }
-        let Some(entry) = storage.file_entry_at(path.as_bytes()) else {
+        let Some(entry) = files.storage.file_entry_at(path.as_bytes()) else {
             self.record(format_args!("executable file not found"));
             return;
         };
@@ -349,8 +366,8 @@ impl Shell {
                 self.record(format_args!("{message}"));
             }
         } else if let Some(program) = crate::elf::load(entry.data()) {
-            let outcome = user::run(user::Program::File(program), storage);
-            self.report_user(outcome, storage);
+            let outcome = user::run(user::Program::File(program), &files.storage);
+            self.report_user(outcome, files);
         } else {
             self.record(format_args!("unsupported or invalid ELF executable"));
         }
@@ -370,8 +387,8 @@ impl Shell {
         Ok(())
     }
 
-    fn report_user(&mut self, outcome: user::Outcome, storage: &mut Storage) {
-        self.commit_user_file(&outcome, storage);
+    fn report_user(&mut self, outcome: user::Outcome, files: &mut Files) {
+        self.commit_user_file(&outcome, files);
         for line in outcome.output().lines() {
             self.record(format_args!("{line}"));
         }
@@ -387,17 +404,19 @@ impl Shell {
         }
     }
 
-    fn commit_user_file(&mut self, outcome: &user::Outcome, storage: &mut Storage) {
+    fn commit_user_file(&mut self, outcome: &user::Outcome, files: &mut Files) {
         if outcome.status != 0 {
             return;
         }
         let Some(create) = &outcome.create else {
             return;
         };
-        match create.commit(storage) {
+        match files.preserve_selection(|storage| create.commit(storage)) {
             Ok(()) => {
-                let name = core::str::from_utf8(create.name()).unwrap_or_default();
-                self.record(format_args!("program created /{name}"));
+                let path = core::str::from_utf8(create.path())
+                    .unwrap_or_default()
+                    .trim_start_matches('/');
+                self.record(format_args!("program created /{path}"));
             }
             Err(error) => {
                 let error = core::str::from_utf8(error).unwrap_or_default();
@@ -444,11 +463,11 @@ impl Shell {
         }
     }
 
-    fn advance_jobs(&mut self, storage: &mut Storage) -> bool {
-        let Some((id, outcome)) = self.jobs.step(storage) else {
+    fn advance_jobs(&mut self, files: &mut Files) -> bool {
+        let Some((id, outcome)) = self.jobs.step(&files.storage) else {
             return false;
         };
-        self.commit_user_file(&outcome, storage);
+        self.commit_user_file(&outcome, files);
         for line in outcome.output().lines() {
             self.record(format_args!("{line}"));
         }

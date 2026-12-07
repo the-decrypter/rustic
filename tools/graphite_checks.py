@@ -171,7 +171,24 @@ def verify_creation(vm, output, persistent=True):
     if b"jobs: task 1 exited 41" not in second_run or b"jobs: task 2 exited 42" not in second_run:
         raise RuntimeError(f"Reused task slots did not start with clean memory: {second_run!r}")
     verify_task_controls(vm)
+    vm.key("f2")
+    vm.serial.expect("graphite: focused Files")
+    vm.key("down")
+    vm.key("f1")
+    vm.serial.expect("graphite: focused Terminal")
     verify_native_create(vm)
+    vm.type_fast("sample folder\n")
+    vm.serial.expect("created /folder.elf")
+    vm.type_fast("bg folder.elf\n")
+    vm.serial.expect("program created /projects/made.txt")
+    vm.serial.expect("task 1 exited 0")
+    vm.key("f2")
+    vm.serial.expect("graphite: focused Files")
+    vm.key("ret")
+    vm.serial.expect("files: opened file welcome.txt")
+    vm.key("f4")
+    vm.key("f1")
+    vm.serial.expect("graphite: focused Terminal")
     for command, markers in (("sample seek", ("created /seek.elf",)),
                              ("exec seek.elf", ("rustic.", "user exit code 43")),
                              ("bg seek.elf", ("background ELF queued", "rustic.", "task 1 exited 43"))):
@@ -334,8 +351,16 @@ def verify_reopen(vm, output):
     vm.key("backspace")
     vm.key("backspace")
     vm.serial.expect("files: opened folder home")
-    for _ in range(3):
+    for _ in range(4):
         vm.key("down")
+    vm.key("ret")
+    vm.serial.expect(f"files: opened file made.txt ({len(NATIVE_CONTENT)} bytes)")
+    vm.key("f4")
+    for _ in range(5):
+        vm.key("up")
+    vm.key("ret")
+    vm.serial.expect("files: opened folder projects")
+    vm.key("down")
     vm.key("ret")
     vm.serial.expect(f"files: opened file made.txt ({len(NATIVE_CONTENT)} bytes)")
 
@@ -403,6 +428,9 @@ def verify_snapshot(path: Path):
     _, kind, contents = entries[0, b"made.txt"]
     if kind != 2 or contents != NATIVE_CONTENT:
         raise RuntimeError(f"The native program's file contents were not persisted: {contents!r}")
+    _, kind, contents = entries[projects, b"made.txt"]
+    if kind != 2 or contents != NATIVE_CONTENT:
+        raise RuntimeError(f"The native program's file was not persisted in its folder: {contents!r}")
 
 
 def unpack_program_count(binary):

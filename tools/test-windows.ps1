@@ -55,7 +55,11 @@ $largeProgram = Join-Path $output 'large-zhost.elf'
 $largeSeed = Join-Path $output 'large-program-data.raw'
 & $python.Source (Join-Path $PSScriptRoot 'make_user_elf.py') --hex --large-files --data $largeText (Join-Path $project 'examples/hello.hex') $largeProgram
 if ($LASTEXITCODE -ne 0) { throw 'The multi-sector example build failed.' }
-& $python.Source (Join-Path $PSScriptRoot 'make_data_disk.py') $largeSeed --large-files --file "projects/big.txt=$largeText" --file "projects/zhost.elf=$largeProgram"
+$largeFiles = @('--file', "projects/big.txt=$largeText", '--file', "projects/zhost.elf=$largeProgram")
+for ($item = 0; $item -lt 18; $item++) {
+    $largeFiles += @('--file', ('zlist/item{0:00}.txt={1}' -f $item, $largeText))
+}
+& $python.Source (Join-Path $PSScriptRoot 'make_data_disk.py') $largeSeed --large-files @largeFiles
 if ($LASTEXITCODE -ne 0) { throw 'The multi-sector data image could not be created.' }
 $largeSeedHash = (Get-FileHash -LiteralPath $largeSeed -Algorithm SHA256).Hash
 

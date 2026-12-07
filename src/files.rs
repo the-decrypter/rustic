@@ -267,7 +267,7 @@ impl Files {
         }
     }
 
-    pub fn key(&mut self, key: Key) -> Action {
+    pub fn key(&mut self, key: Key, rows: usize) -> Action {
         if let Some(mut prompt) = self.prompt.take() {
             match (prompt.kind, key) {
                 (_, Key::Escape) | (PromptKind::Remove(_), Key::Character(b'n' | b'N')) => {
@@ -312,6 +312,12 @@ impl Files {
         match key {
             Key::Backspace | Key::Left => self.parent(),
             Key::Up => self.selected = self.selected.saturating_sub(1),
+            Key::Home => self.selected = 0,
+            Key::End => self.selected = self.listing().len.saturating_sub(1),
+            Key::PageUp => self.selected = self.selected.saturating_sub(rows),
+            Key::PageDown => {
+                self.selected = (self.selected + rows).min(self.listing().len.saturating_sub(1))
+            }
             Key::Down => {
                 self.selected = (self.selected + 1).min(self.listing().len.saturating_sub(1))
             }

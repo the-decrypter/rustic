@@ -533,9 +533,46 @@ def verify_large_edit(vm, output):
     vm.serial.expect("user exit code 45")
     width, height = vm.framebuffer_size
     scale = 2 if width >= 960 and height >= 600 else 1
+    verify_folder_paging(vm, height, scale)
     editor_width = min(width - 16, max(width * 46 // 100, 272 * scale))
     editor_height = min(height - 46 * scale - 2, max(height * 39 // 100, 112 * scale))
     return (editor_width - 16 * scale) // (6 * scale), (editor_height - 56 * scale) // (10 * scale)
+
+
+def verify_folder_paging(vm, height, scale):
+    vm.key("f2")
+    vm.serial.expect("graphite: focused Files")
+    vm.key("backspace")
+    vm.serial.expect("files: opened folder home")
+    vm.key("down")
+    vm.key("ret")
+    vm.serial.expect("files: opened folder zlist")
+
+    def open_item(index):
+        vm.key("ret")
+        vm.serial.expect(f"files: opened file item{index:02}.txt")
+        vm.key("f4")
+        vm.serial.expect("graphite: closed Editor")
+        vm.key("f2")
+        vm.serial.expect("graphite: focused Files")
+
+    vm.key("end")
+    open_item(17)
+    vm.key("home")
+    vm.key("pgdn")
+    files_height = min(height - 46 * scale - 2, max(height * 43 // 100, 112 * scale))
+    default_rows = (files_height - 68 * scale) // (12 * scale)
+    open_item(default_rows)
+    vm.key("pgup")
+    open_item(0)
+    vm.key("f5")
+    vm.serial.expect("graphite: maximized Files")
+    vm.key("pgdn")
+    full_rows = (height - 46 * scale - 2 - 68 * scale) // (12 * scale)
+    open_item(min(17, full_rows))
+    vm.key("f5")
+    vm.serial.expect("graphite: restored Files")
+    open_item(min(17, full_rows))
 
 
 def verify_large_snapshot(path: Path, view):

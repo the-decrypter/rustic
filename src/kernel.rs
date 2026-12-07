@@ -123,7 +123,7 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
                         let refresh_files =
                             desktop.active() == Some(App::Terminal) && matches!(key, Key::Enter);
                         let action = match desktop.active() {
-                            Some(App::Files) => files.key(key),
+                            Some(App::Files) => files.key(key, desktop.files_rows()),
                             Some(App::Editor) => {
                                 files.editor_key(key, desktop.editor_view());
                                 Action::None

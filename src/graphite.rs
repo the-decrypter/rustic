@@ -78,10 +78,14 @@ impl Desktop {
     }
 
     pub fn fit_apps(&self, files: &mut Files) {
-        files.fit(self.file_rows(self.windows.window(App::Files).rect));
+        files.fit(self.files_rows());
         if self.rect(App::Editor).is_some() {
             files.editor.fit_view(self.editor_view());
         }
+    }
+
+    pub fn files_rows(&self) -> usize {
+        self.file_rows(self.windows.window(App::Files).rect).max(1)
     }
 
     fn editor_body(&self) -> Rect {

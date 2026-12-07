@@ -4,7 +4,7 @@ use core::ptr::addr_of_mut;
 
 use crate::boot::BootInfo;
 use crate::files::{Action, Files};
-use crate::graphite::{Desktop, HISTORY_LEN, LINE_LEN};
+use crate::graphite::{Desktop, HISTORY_LEN, LINE_LEN, Line};
 use crate::irq_input;
 use crate::machine::{self, Event, Input, Key};
 use crate::memory::FramePool;
@@ -546,19 +546,5 @@ impl Shell {
             machine::log(format_args!("jobs: complete\n"));
         }
         true
-    }
-}
-
-struct Line<'a> {
-    remaining: &'a mut [u8],
-}
-
-impl Write for Line<'_> {
-    fn write_str(&mut self, text: &str) -> fmt::Result {
-        let size = text.len().min(self.remaining.len());
-        let (output, rest) = core::mem::take(&mut self.remaining).split_at_mut(size);
-        output.copy_from_slice(&text.as_bytes()[..size]);
-        self.remaining = rest;
-        Ok(())
     }
 }

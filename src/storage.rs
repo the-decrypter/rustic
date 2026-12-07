@@ -358,12 +358,15 @@ impl Storage {
     pub fn stat(&self, path: &[u8]) -> Option<(Kind, &[u8], usize)> {
         let id = self.resolve(path)?;
         let entry = self.entry(id);
-        let size = match entry.kind {
-            Kind::File => entry.data_len,
-            Kind::Folder => self.children(id).count(),
-            Kind::Empty => return None,
-        };
-        Some((entry.kind, entry.name(), size))
+        Some((entry.kind, entry.name(), self.entry_size(id)?))
+    }
+
+    pub fn entry_size(&self, id: Id) -> Option<usize> {
+        match self.entry(id).kind {
+            Kind::File => Some(self.entry(id).data_len),
+            Kind::Folder => Some(self.children(id).count()),
+            Kind::Empty => None,
+        }
     }
 
     pub fn file_revision(&self, path: &[u8]) -> Option<FileRevision> {

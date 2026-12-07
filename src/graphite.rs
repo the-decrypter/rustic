@@ -1,3 +1,5 @@
+use core::fmt::{self, Write};
+
 use crate::files::{Action, Command, Files};
 use crate::framebuffer::{Framebuffer, Rect};
 use crate::machine::{Key, Motion, log};
@@ -6,6 +8,20 @@ use crate::windows::{App, State, Windows};
 
 pub const LINE_LEN: usize = 48;
 pub const HISTORY_LEN: usize = 8;
+
+pub struct Line<'a> {
+    pub remaining: &'a mut [u8],
+}
+
+impl Write for Line<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let size = text.len().min(self.remaining.len());
+        let (output, rest) = core::mem::take(&mut self.remaining).split_at_mut(size);
+        output.copy_from_slice(&text.as_bytes()[..size]);
+        self.remaining = rest;
+        Ok(())
+    }
+}
 
 const TOOLBAR: [(&[u8], Command, usize); 5] = [
     (b"open", Command::Open, 32),
@@ -575,14 +591,39 @@ impl Desktop {
                 Kind::File => document_icon(&list_fb, list.x + 6 * s, y + 2 * s, s, 150),
                 Kind::Empty => {}
             }
-            list_fb.text(list.x + 21 * s, y + 3 * s, s, entry.name(), 220);
-            if list.w >= 200 * s {
-                let kind: &[u8] = if entry.kind == Kind::Folder {
-                    b"folder"
-                } else {
-                    b"text"
+            let text_x = list.x + 21 * s;
+            let text_y = y + 3 * s;
+            let show_size = list.w >= 200 * s;
+            let size_x = list.right().saturating_sub(64 * s);
+            let name_right = if show_size {
+                size_x - 4 * s
+            } else {
+                list.right()
+            };
+            let name_columns = (name_right.saturating_sub(text_x) / (6 * s)).max(1);
+            let name = entry.name();
+            if name.len() > name_columns && name_columns >= 4 {
+                let end = name_columns - 3;
+                list_fb.text(text_x, text_y, s, &name[..end], 220);
+                list_fb.text(text_x + end * 6 * s, text_y, s, b"...", 220);
+            } else {
+                list_fb.text(text_x, text_y, s, name, 220);
+            }
+            if show_size && let Some(size) = files.storage.entry_size(*id) {
+                let mut label = [b' '; 10];
+                let unit = match (entry.kind, size) {
+                    (Kind::Folder, 1) => "item",
+                    (Kind::Folder, _) => "items",
+                    (_, 1) => "byte",
+                    _ => "bytes",
                 };
-                list_fb.text(list.right() - 43 * s, y + 3 * s, s, kind, 158);
+                let _ = write!(
+                    Line {
+                        remaining: &mut label
+                    },
+                    "{size} {unit}"
+                );
+                list_fb.text(size_x, text_y, s, &label, 158);
             }
         }
         let buttons_x = r.right().saturating_sub(131 * s).max(r.x);

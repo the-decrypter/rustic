@@ -12,6 +12,7 @@ from graphite_checks import Serial, boot, verify_creation, verify_pointer, verif
 KEYS = {char: (code,) for row, first in (("qwertyuiop", 0x10), ("asdfghjkl", 0x1e), ("zxcvbnm", 0x2c))
         for code, char in enumerate(row, first)}
 KEYS.update({f"f{i}": (0x3a + i,) for i in range(1, 8)})
+KEYS.update({char: (code,) for code, char in enumerate("1234567890", 0x02)})
 KEYS.update({"ret": (0x1c,), "esc": (0x01,), "backspace": (0x0e,), "ctrl": (0x1d,),
              "shift": (0x2a,), " ": (0x39,), ".": (0x34,), "down": (0xe0, 0x50), "up": (0xe0, 0x48),
              "delete": (0xe0, 0x53)})
@@ -37,9 +38,12 @@ class Guest:
         self.call("controlvm", self.vm, "keyboardputscancode", *scans)
         time.sleep(0.12)
 
-    def press_enter(self, count):
-        scans = [f"{byte:02x}" for _ in range(count) for byte in (KEYS["ret"][-1], KEYS["ret"][-1] | 0x80)]
-        self.call("controlvm", self.vm, "keyboardputscancode", *scans)
+    def type_fast(self, text):
+        keys = [KEYS["ret" if char == "\n" else char][0] for char in text]
+        for offset in range(0, len(keys), 6):
+            scans = [f"{byte:02x}" for key in keys[offset:offset + 6] for byte in (key, key | 0x80)]
+            self.call("controlvm", self.vm, "keyboardputscancode", *scans)
+            time.sleep(0.035)
 
     def type_text(self, text):
         for char in text:

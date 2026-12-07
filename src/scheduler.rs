@@ -1,15 +1,17 @@
 use crate::elf::Executable;
 use crate::machine::log;
 use crate::paging;
-use crate::storage::Storage;
+use crate::storage::{NAME, Storage};
 use crate::user::{self, Context, Outcome};
 use crate::user_files::FileTable;
 
 const QUANTUM_TICKS: u64 = 2;
 const MAX_SLICES: usize = 128;
+pub(crate) const CAPACITY: usize = paging::BACKGROUND.len();
 
 struct Job {
     context: Context,
+    name: [u8; NAME],
     files: FileTable,
     outcome: Outcome,
     preempted: bool,
@@ -17,10 +19,18 @@ struct Job {
 }
 
 impl Job {
-    fn new(space: paging::UserSpace, executable: Executable<'_>, argument: u64) -> Self {
+    fn new(
+        space: paging::UserSpace,
+        executable: Executable<'_>,
+        argument: u64,
+        name: &[u8],
+    ) -> Self {
         paging::prepare(space, executable.code, executable.data);
+        let mut label = [0; NAME];
+        label[..name.len()].copy_from_slice(name);
         Self {
             context: Context::new(argument, executable.entry_offset),
+            name: label,
             files: FileTable::new(),
             outcome: Outcome::new(),
             preempted: false,
@@ -37,19 +47,20 @@ impl Job {
                 entry_offset: 0,
             },
             argument,
+            b"built-in demo",
         )
     }
 }
 
 pub struct Queue {
-    jobs: [Option<Job>; 2],
+    jobs: [Option<Job>; CAPACITY],
     next: usize,
 }
 
 impl Queue {
     pub const fn new() -> Self {
         Self {
-            jobs: [None, None],
+            jobs: [const { None }; CAPACITY],
             next: 0,
         }
     }
@@ -66,10 +77,21 @@ impl Queue {
         ];
     }
 
-    pub fn enqueue(&mut self, executable: Executable<'_>) -> Option<usize> {
+    pub fn enqueue(&mut self, executable: Executable<'_>, name: &[u8]) -> Option<usize> {
         let index = self.jobs.iter().position(Option::is_none)?;
-        self.jobs[index] = Some(Job::new(paging::BACKGROUND[index], executable, 0));
+        self.jobs[index] = Some(Job::new(paging::BACKGROUND[index], executable, 0, name));
         Some(index + 1)
+    }
+
+    pub fn name(&self, slot: usize) -> Option<[u8; NAME]> {
+        Some(self.jobs.get(slot.checked_sub(1)?)?.as_ref()?.name)
+    }
+
+    pub fn stop(&mut self, slot: usize) -> bool {
+        slot.checked_sub(1)
+            .and_then(|index| self.jobs.get_mut(index))
+            .and_then(Option::take)
+            .is_some()
     }
 
     pub fn step(&mut self, volume: &Storage) -> Option<(usize, Outcome)> {

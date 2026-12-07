@@ -135,7 +135,7 @@ def verify_creation(vm, output, persistent=True):
     vm.serial.expect("files: opened folder home")
     vm.key("down")
     vm.key("down")
-    vm.press_enter(3)
+    vm.type_fast("\n\n\n")
     concurrent = vm.serial.expect_pattern(rb"(?s).*?jobs: complete").group(0)
     check_job_roots(concurrent, foreground)
     completions = re.findall(rb"(?m)^task ([12]) exited 42\r?$", concurrent)
@@ -169,6 +169,7 @@ def verify_creation(vm, output, persistent=True):
     check_job_roots(second_run, foreground)
     if b"jobs: task 1 exited 41" not in second_run or b"jobs: task 2 exited 42" not in second_run:
         raise RuntimeError(f"Reused task slots did not start with clean memory: {second_run!r}")
+    verify_task_controls(vm)
     vm.type_text("run")
     vm.key("ret")
     vm.serial.expect("hello from user mode")
@@ -196,6 +197,30 @@ def check_job_roots(switches, foreground):
     roots = re.findall(rb"jobs: task [12] root (0x[0-9a-f]+)", switches)
     if len(roots) != 2 or len(set(roots + [foreground])) != 3:
         raise RuntimeError(f"Each task must use its own CR3, got {roots!r} and foreground {foreground!r}")
+
+
+def verify_task_controls(vm):
+    vm.type_fast("tasks\n")
+    vm.serial.expect("no background tasks")
+    vm.type_fast("stop 1\n")
+    vm.serial.expect("no task in slot 1")
+    vm.type_fast("jobs\n")
+    vm.serial.expect_pattern(rb"jobs: task [12] preempted")
+    vm.type_fast("tasks\n")
+    vm.serial.expect("task 1 built-in demo")
+    vm.serial.expect("task 2 built-in demo")
+    vm.type_fast("stop 1\n")
+    vm.serial.expect("stopped task 1")
+    vm.type_fast("bg demo.elf\ntasks\n")
+    vm.serial.expect("background ELF queued as task 1")
+    vm.serial.expect("task 1 demo.elf")
+    vm.serial.expect("task 2 built-in demo")
+    results = vm.serial.expect_pattern(rb"(?s).*?jobs: complete").group(0)
+    if any(marker not in results for marker in (b"jobs: task 1 exited 42", b"jobs: task 2 exited 42",
+                                                b"hello from disk", b"Welcome to rustic.")):
+        raise RuntimeError(f"Stopping a task did not preserve its peer and allow slot reuse: {results!r}")
+    if b"task 1 exited 41" in results:
+        raise RuntimeError(f"Stopped task ran to completion: {results!r}")
 
 
 def verify_timer(vm):

@@ -53,12 +53,15 @@ class Guest:
                           **{"hold-time": 36})
         time.sleep(0.10)
 
-    def press_enter(self, count):
-        events = [
-            {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": "ret"}}}
-            for _ in range(count) for down in (True, False)
-        ]
-        self.monitor.call("input-send-event", events=events)
+    def type_fast(self, text):
+        names = {" ": "spc", ".": "dot", "\n": "ret"}
+        for offset in range(0, len(text), 6):
+            events = [
+                {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": names.get(char, char)}}}
+                for char in text[offset:offset + 6] for down in (True, False)
+            ]
+            self.monitor.call("input-send-event", events=events)
+            time.sleep(0.035)
 
     def type_text(self, text):
         names = {" ": "spc", ".": "dot"}

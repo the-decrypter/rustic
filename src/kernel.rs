@@ -9,7 +9,7 @@ use crate::irq_input;
 use crate::machine::{self, Event, Input, Key};
 use crate::memory::FramePool;
 use crate::paging;
-use crate::storage::{FILE_BYTES, ROOT, Storage};
+use crate::storage::{Entry, FILE_BYTES, ROOT, Storage};
 use crate::user;
 use crate::windows::App;
 
@@ -140,7 +140,7 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
                     }
                 };
                 if let Action::Launch(id) = action {
-                    let executable = files.storage.entry(id).data();
+                    let executable = files.storage.entry(id);
                     files.message = match shell.queue_executable(executable) {
                         Ok(()) => b"running. output in terminal",
                         Err(message) => message.as_bytes(),
@@ -248,6 +248,7 @@ impl Shell {
                     "help" => {
                         self.record(format_args!("help about memory uptime input clear"));
                         self.record(format_args!("run guard limit sample exec bg jobs"));
+                        self.record(format_args!("tasks  stop <slot>"));
                         self.record(format_args!("f1 terminal  f2 files"));
                     }
                     "about" => self.record(format_args!(
@@ -278,6 +279,11 @@ impl Shell {
                     "run" | "guard" | "limit" => self.run_user(input.trim(), storage),
                     "sample" => self.write_sample(storage),
                     "jobs" => self.queue_jobs(),
+                    "tasks" => self.list_tasks(),
+                    "stop" => self.record(format_args!("stop <slot>")),
+                    command if command.starts_with("stop ") => {
+                        self.stop_task(command[5..].trim());
+                    }
                     "exec" => self.record(format_args!("exec <path>")),
                     "bg" => self.record(format_args!("bg <path>")),
                     command if command.starts_with("exec ") => {
@@ -327,27 +333,31 @@ impl Shell {
             self.record(format_args!("user mode or runtime timer unavailable"));
             return;
         }
-        let Some(bytes) = storage.file_at(path.as_bytes()) else {
+        let Some(entry) = storage.file_entry_at(path.as_bytes()) else {
             self.record(format_args!("executable file not found"));
             return;
         };
         if background {
-            if let Err(message) = self.queue_executable(bytes) {
+            if let Err(message) = self.queue_executable(entry) {
                 self.record(format_args!("{message}"));
             }
-        } else if let Some(program) = crate::elf::load(bytes) {
+        } else if let Some(program) = crate::elf::load(entry.data()) {
             self.report_user(user::Program::File(program), storage);
         } else {
             self.record(format_args!("unsupported or invalid ELF executable"));
         }
     }
 
-    fn queue_executable(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
+    fn queue_executable(&mut self, entry: &Entry) -> Result<(), &'static str> {
         if !self.user_ready || !self.timer_online {
             return Err("user mode or runtime timer unavailable");
         }
-        let program = crate::elf::load(bytes).ok_or("unsupported or invalid ELF executable")?;
-        let id = self.jobs.enqueue(program).ok_or("background queue full")?;
+        let program =
+            crate::elf::load(entry.data()).ok_or("unsupported or invalid ELF executable")?;
+        let id = self
+            .jobs
+            .enqueue(program, entry.name())
+            .ok_or("background queue full")?;
         self.record(format_args!("background ELF queued as task {id}"));
         Ok(())
     }
@@ -377,6 +387,33 @@ impl Shell {
         } else {
             self.jobs.enqueue_builtins();
             self.record(format_args!("background jobs queued"));
+        }
+    }
+
+    fn list_tasks(&mut self) {
+        if self.jobs.is_empty() {
+            self.record(format_args!("no background tasks"));
+            return;
+        }
+        for slot in 1..=crate::scheduler::CAPACITY {
+            if let Some(bytes) = self.jobs.name(slot) {
+                let name = core::str::from_utf8(&bytes)
+                    .unwrap_or_default()
+                    .trim_end_matches('\0');
+                self.record(format_args!("task {slot} {name}"));
+            }
+        }
+    }
+
+    fn stop_task(&mut self, input: &str) {
+        let Ok(slot) = input.parse() else {
+            self.record(format_args!("stop <slot>"));
+            return;
+        };
+        if self.jobs.stop(slot) {
+            self.record(format_args!("stopped task {slot}"));
+        } else {
+            self.record(format_args!("no task in slot {slot}"));
         }
     }
 

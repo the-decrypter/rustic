@@ -296,7 +296,7 @@ global_asm!(
     "movq xmm15, r12", "fild qword ptr [rbx]",
     "mov r15d, r12d", "shl r15d, 13", "or r15d, 0x1f80",
     "mov dword ptr [rbx + 16], r15d", "ldmxcsr [rbx + 16]",
-    "mov eax, 6", "int 0x80", "lea r14, [rax + 90]",
+    "mov eax, 6", "int 0x80", "lea r14, [rax + 140]",
     "9:", "pause", "mov eax, 6", "int 0x80", "cmp rax, r14", "jb 9b",
     "cmp [rbx], r12", "jne 10f",
     "cmp [rsp - 8], r12", "jne 10f",

@@ -2,7 +2,7 @@ use crate::disk::{Disk, SECTOR};
 use crate::machine::log;
 
 const ENTRIES: usize = 32;
-const NAME: usize = 24;
+pub(crate) const NAME: usize = 24;
 pub const FILE_BYTES: usize = SECTOR - 8 - NAME;
 pub type Id = usize;
 pub const ROOT: Id = 0;
@@ -286,6 +286,10 @@ impl Storage {
     }
 
     pub fn file_at(&self, path: &[u8]) -> Option<&[u8]> {
+        self.file_entry_at(path).map(Entry::data)
+    }
+
+    pub fn file_entry_at(&self, path: &[u8]) -> Option<&Entry> {
         let mut id = ROOT;
         for name in path
             .split(|&byte| byte == b'/')
@@ -299,7 +303,7 @@ impl Storage {
                 .find(|&child| self.entry(child).name().eq_ignore_ascii_case(name))?;
         }
         let entry = self.entry(id);
-        (entry.kind == Kind::File).then(|| entry.data())
+        (entry.kind == Kind::File).then_some(entry)
     }
 
     pub fn create_file(

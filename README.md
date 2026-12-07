@@ -4,10 +4,10 @@ Rustic is an independent x86-64 UEFI operating system project. Graphite runs a n
 
 ## Run on Windows with Oracle VirtualBox
 
-Download the ISO and `setup-rustic-virtualbox.ps1` from the [Graphite v0.19.0 release](https://github.com/the-decrypter/rustic/releases/tag/v0.19.0). Save them in the same folder and run this command from PowerShell on a Windows PC with VirtualBox installed. Omit `-Start` to configure the VM without opening it.
+Download the ISO and `setup-rustic-virtualbox.ps1` from the [Graphite v0.20.0 release](https://github.com/the-decrypter/rustic/releases/tag/v0.20.0). Save them in the same folder and run this command from PowerShell on a Windows PC with VirtualBox installed. Omit `-Start` to configure the VM without opening it.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-rustic-virtualbox.ps1 -Iso .\rustic-graphite-v0.19.0-x86_64.iso -Start
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-rustic-virtualbox.ps1 -Iso .\rustic-graphite-v0.20.0-x86_64.iso -Start
 ```
 
 The script creates `Rustic Graphite` with 256 MiB RAM, 64-bit EFI, VBoxSVGA, a PS/2 keyboard and mouse, and an IDE controller. It attaches the ISO as the secondary master DVD and creates a small Rustic VDI on the primary master port. The VDI keeps saved files across boots. Use `-SessionOnly` to boot without it or `-Name` to create another VM alongside an existing one. [Oracle VirtualBox VM configuration](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/working-with-vms.html)
@@ -17,7 +17,7 @@ For manual setup, create an `Other/Unknown (64-bit)` VM with EFI enabled, VBoxSV
 To boot from a virtual hard disk, extract the release’s boot image archive next to the setup script. The script converts the raw GPT image to a boot VDI and attaches it separately from the writable Rustic data VDI. No virtual DVD is needed.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-rustic-virtualbox.ps1 -BootDisk .\rustic-graphite-v0.19.0-boot.img -Name 'Rustic Disk Boot' -Start
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-rustic-virtualbox.ps1 -BootDisk .\rustic-graphite-v0.20.0-boot.img -Name 'Rustic Disk Boot' -Start
 ```
 
 ## Use Graphite
@@ -39,6 +39,7 @@ The Terminal command `uptime` shows elapsed seconds and timer ticks. `input` sho
 `jobs` queues two built-in user tasks when both slots are free. You can switch windows while they run. Terminal reports each task's exit code when it finishes. Each task has its own address space and retains its memory and register state between slices.
 
 Open `demo.elf` in Files with Enter or the Open button to run it in the background. Files stays focused, and Terminal shows the program's output and exit code when it finishes. You can also use `bg demo.elf` in Terminal. Two supported executables can run in the background at once. The queue reports when both slots are occupied and frees a slot as soon as its program finishes. `exec demo.elf` still runs in the foreground.
+Use `tasks` in Terminal to see active programs and their slot numbers. Use `stop 1` or `stop 2` to stop the program in that slot. A stopped program releases its slot immediately, and the other slot keeps running.
 Use `sample` to create `/demo.elf` and `exec demo.elf` to run it from Files storage. The sample uses its writable ELF data segment to read the first 18 bytes of `welcome.txt` through a read-only file handle. `exec` resolves paths from the root of Rustic’s volume. If an older `demo.elf` already exists, rename it in Files before generating the new sample.
 
 ## Build on Windows

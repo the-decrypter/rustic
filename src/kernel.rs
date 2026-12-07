@@ -191,7 +191,7 @@ struct Shell {
     frames: FramePool,
     timer_online: bool,
     user_ready: bool,
-    jobs: Option<crate::scheduler::Queue>,
+    jobs: crate::scheduler::Queue,
 }
 
 impl Shell {
@@ -204,7 +204,7 @@ impl Shell {
             frames,
             timer_online,
             user_ready,
-            jobs: None,
+            jobs: crate::scheduler::Queue::new(),
         };
         shell.record(format_args!("rustic first light"));
         shell.record(format_args!("type help for commands"));
@@ -347,11 +347,8 @@ impl Shell {
             return Err("user mode or runtime timer unavailable");
         }
         let program = crate::elf::load(bytes).ok_or("unsupported or invalid ELF executable")?;
-        if self.jobs.is_some() {
-            return Err("jobs are already running");
-        }
-        self.jobs = Some(crate::scheduler::Queue::executable(program));
-        self.record(format_args!("background ELF queued"));
+        let id = self.jobs.enqueue(program).ok_or("background queue full")?;
+        self.record(format_args!("background ELF queued as task {id}"));
         Ok(())
     }
 
@@ -375,28 +372,28 @@ impl Shell {
     fn queue_jobs(&mut self) {
         if !self.user_ready || !self.timer_online {
             self.record(format_args!("user mode or runtime timer unavailable"));
-        } else if self.jobs.is_some() {
+        } else if !self.jobs.is_empty() {
             self.record(format_args!("jobs are already running"));
         } else {
-            self.jobs = Some(crate::scheduler::Queue::new());
+            self.jobs.enqueue_builtins();
             self.record(format_args!("background jobs queued"));
         }
     }
 
     fn advance_jobs(&mut self, storage: &Storage) -> bool {
-        if !self.jobs.as_mut().is_some_and(|queue| queue.step(storage)) {
+        let Some((id, outcome)) = self.jobs.step(storage) else {
             return false;
+        };
+        for line in outcome.output().lines() {
+            self.record(format_args!("{line}"));
         }
-        let queue = self.jobs.take().expect("completed background queue");
-        for (id, outcome, finished) in queue.outcomes() {
-            for line in outcome.output().lines() {
-                self.record(format_args!("{line}"));
-            }
-            if finished {
-                self.record(format_args!("task {id} exited {}", outcome.status));
-            } else {
-                self.record(format_args!("task {id} reached the slice limit"));
-            }
+        if outcome.status == user::PREEMPTED {
+            self.record(format_args!("task {id} reached the slice limit"));
+        } else {
+            self.record(format_args!("task {id} exited {}", outcome.status));
+        }
+        if self.jobs.is_empty() {
+            machine::log(format_args!("jobs: complete\n"));
         }
         true
     }

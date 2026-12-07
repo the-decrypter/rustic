@@ -37,6 +37,10 @@ class Guest:
         self.call("controlvm", self.vm, "keyboardputscancode", *scans)
         time.sleep(0.12)
 
+    def press_enter(self, count):
+        scans = [f"{byte:02x}" for _ in range(count) for byte in (KEYS["ret"][-1], KEYS["ret"][-1] | 0x80)]
+        self.call("controlvm", self.vm, "keyboardputscancode", *scans)
+
     def type_text(self, text):
         for char in text:
             self.key("shift", char.lower()) if char.isupper() else self.key(char)

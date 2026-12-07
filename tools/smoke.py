@@ -53,6 +53,13 @@ class Guest:
                           **{"hold-time": 36})
         time.sleep(0.10)
 
+    def press_enter(self, count):
+        events = [
+            {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": "ret"}}}
+            for _ in range(count) for down in (True, False)
+        ]
+        self.monitor.call("input-send-event", events=events)
+
     def type_text(self, text):
         names = {" ": "spc", ".": "dot"}
         for char in text:

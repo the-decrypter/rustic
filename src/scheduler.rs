@@ -13,7 +13,7 @@ struct Job {
     files: FileTable,
     outcome: Outcome,
     preempted: bool,
-    finished: bool,
+    remaining: usize,
 }
 
 impl Job {
@@ -24,7 +24,7 @@ impl Job {
             files: FileTable::new(),
             outcome: Outcome::new(),
             preempted: false,
-            finished: false,
+            remaining: MAX_SLICES,
         }
     }
 
@@ -44,41 +44,43 @@ impl Job {
 pub struct Queue {
     jobs: [Option<Job>; 2],
     next: usize,
-    remaining: usize,
 }
 
 impl Queue {
-    pub fn new() -> Self {
-        Self::with_jobs([
-            Some(Job::builtin(paging::BACKGROUND[0], 1)),
-            Some(Job::builtin(paging::BACKGROUND[1], 2)),
-        ])
-    }
-
-    pub fn executable(executable: Executable<'_>) -> Self {
-        Self::with_jobs([Some(Job::new(paging::BACKGROUND[0], executable, 0)), None])
-    }
-
-    fn with_jobs(jobs: [Option<Job>; 2]) -> Self {
+    pub const fn new() -> Self {
         Self {
-            jobs,
+            jobs: [None, None],
             next: 0,
-            remaining: MAX_SLICES,
         }
     }
 
-    pub fn step(&mut self, volume: &Storage) -> bool {
-        let index = if self.jobs[self.next]
-            .as_ref()
-            .is_some_and(|job| !job.finished)
-        {
+    pub fn is_empty(&self) -> bool {
+        self.jobs.iter().all(Option::is_none)
+    }
+
+    pub fn enqueue_builtins(&mut self) {
+        assert!(self.is_empty());
+        self.jobs = [
+            Some(Job::builtin(paging::BACKGROUND[0], 1)),
+            Some(Job::builtin(paging::BACKGROUND[1], 2)),
+        ];
+    }
+
+    pub fn enqueue(&mut self, executable: Executable<'_>) -> Option<usize> {
+        let index = self.jobs.iter().position(Option::is_none)?;
+        self.jobs[index] = Some(Job::new(paging::BACKGROUND[index], executable, 0));
+        Some(index + 1)
+    }
+
+    pub fn step(&mut self, volume: &Storage) -> Option<(usize, Outcome)> {
+        let index = if self.jobs[self.next].is_some() {
             self.next
         } else {
             1 - self.next
         };
+        let job = self.jobs[index].as_mut()?;
         self.next = 1 - index;
-        self.remaining -= 1;
-        let job = self.jobs[index].as_mut().expect("active background job");
+        job.remaining -= 1;
         let id = index + 1;
         let status = paging::in_background_space(paging::BACKGROUND[index], || {
             if !job.preempted {
@@ -100,21 +102,15 @@ impl Queue {
                 job.preempted = true;
                 log(format_args!("jobs: task {id} preempted\n"));
             }
+            if job.remaining > 0 {
+                return None;
+            }
+            log(format_args!("jobs: task {id} reached the slice limit\n"));
         } else {
-            job.finished = true;
             log(format_args!("jobs: task {id} exited {status}\n"));
         }
-        if self.remaining != 0 && self.jobs.iter().flatten().any(|job| !job.finished) {
-            return false;
-        }
-        log(format_args!("jobs: complete\n"));
-        true
-    }
-
-    pub fn outcomes(&self) -> impl Iterator<Item = (usize, &Outcome, bool)> {
-        self.jobs.iter().enumerate().filter_map(|(index, job)| {
-            job.as_ref()
-                .map(|job| (index + 1, &job.outcome, job.finished))
-        })
+        self.jobs[index]
+            .take()
+            .map(|finished| (id, finished.outcome))
     }
 }

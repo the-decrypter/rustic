@@ -135,11 +135,18 @@ def verify_creation(vm, output, persistent=True):
     vm.serial.expect("files: opened folder home")
     vm.key("down")
     vm.key("down")
-    vm.key("ret")
-    vm.serial.expect("files: running. output in terminal")
-    vm.serial.expect("hello from disk")
-    vm.serial.expect("Welcome to rustic.")
-    vm.serial.expect("task 1 exited 42")
+    vm.press_enter(3)
+    concurrent = vm.serial.expect_pattern(rb"(?s).*?jobs: complete").group(0)
+    check_job_roots(concurrent, foreground)
+    completions = re.findall(rb"(?m)^task ([12]) exited 42\r?$", concurrent)
+    second_launch = concurrent.find(b"background ELF queued as task 2")
+    first_exit = re.search(rb"jobs: task [12] exited", concurrent)
+    if (second_launch == -1 or first_exit is None or second_launch >= first_exit.start()
+            or b"files: background queue full" not in concurrent
+            or set(completions) != {b"1", b"2"}
+            or concurrent.count(b"hello from disk") != 2
+            or concurrent.count(b"Welcome to rustic.") != 2):
+        raise RuntimeError(f"Expected two overlapping ELF launches and a full queue: {concurrent!r}")
     vm.key("f1")
     vm.serial.expect("graphite: focused Terminal")
     vm.type_text("jobs")

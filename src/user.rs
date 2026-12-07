@@ -92,6 +92,42 @@ static mut INTERRUPT_STACK: PrivilegeStack = PrivilegeStack([0; IRQ_STACK_BYTES]
 static mut SAVED_KERNEL_STACK: usize = 0;
 static KERNEL_SENTINEL: u64 = 0x0072_7573_7469_6300;
 
+// FXSAVE64 stores x87, MMX, XMM0–15, and MXCSR in a 16-byte aligned area.
+#[repr(C, align(16))]
+struct FloatState([u8; 512]);
+
+impl FloatState {
+    const INITIAL: Self = {
+        let mut bytes = [0; 512];
+        bytes[0] = 0x7f;
+        bytes[1] = 0x03;
+        bytes[24] = 0x80;
+        bytes[25] = 0x1f;
+        Self(bytes)
+    };
+}
+
+static INITIAL_USER_FLOAT: FloatState = FloatState::INITIAL;
+static mut SAVED_KERNEL_FLOAT: FloatState = FloatState::INITIAL;
+
+pub fn enable_float_state() {
+    const CR0_MP: usize = 1 << 1;
+    const CR0_EM_TS: usize = (1 << 2) | (1 << 3);
+    const CR4_FX: usize = (1 << 9) | (1 << 10);
+    const CR4_OSXSAVE: usize = 1 << 18;
+    // The x86-64 baseline includes SSE2 and FXSAVE. Leave wider XSAVE
+    // features disabled until the user context can preserve them.
+    unsafe {
+        asm!(
+            "mov rax, cr0", "and rax, {cr0_mask}", "or rax, {mp}", "mov cr0, rax",
+            "mov rax, cr4", "and rax, {cr4_mask}", "or rax, {fx}", "mov cr4, rax",
+            cr0_mask = const !CR0_EM_TS as isize, mp = const CR0_MP,
+            cr4_mask = const !CR4_OSXSAVE as isize, fx = const CR4_FX,
+            out("rax") _, options(nostack),
+        );
+    }
+}
+
 pub fn install_segments() {
     let stack_top = unsafe {
         addr_of_mut!(INTERRUPT_STACK.0)
@@ -131,6 +167,7 @@ global_asm!(
     ".globl rustic_user_spin",
     ".globl rustic_user_end",
     "rustic_user_start:",
+    "movq rax, xmm15", "test rax, rax", "jne 3f",
     // Verify that an invalid user pointer is rejected before printing the greeting.
     "mov eax, 2",
     "xor ecx, ecx",
@@ -152,6 +189,7 @@ global_asm!(
     "add ecx, eax",
     "dec edx",
     "jnz 2b",
+    "movq xmm15, rcx",
     "mov eax, 1",
     "int 0x80",
     "ud2",
@@ -249,9 +287,19 @@ global_asm!(
     ".globl rustic_job_start", ".globl rustic_job_end",
     "rustic_job_start:",
     "mov r12, rcx", "lea r13, [rcx + 40]", "movabs rbx, {file_name}", "mov [rbx], rcx",
+    // Both jobs start clean, keep different register values, and verify them after switching.
+    "movq rax, xmm15", "test rax, rax", "jne 10f",
+    "stmxcsr [rbx + 16]", "cmp dword ptr [rbx + 16], 0x1f80", "jne 10f",
+    "movq xmm15, r12", "fild qword ptr [rbx]",
+    "mov r15d, r12d", "shl r15d, 13", "or r15d, 0x1f80",
+    "mov dword ptr [rbx + 16], r15d", "ldmxcsr [rbx + 16]",
     "mov eax, 6", "int 0x80", "lea r14, [rax + 90]",
     "9:", "pause", "mov eax, 6", "int 0x80", "cmp rax, r14", "jb 9b",
-    "cmp [rbx], r12", "jne 10f", "mov rcx, r13", "mov eax, 1", "int 0x80", "ud2",
+    "cmp [rbx], r12", "jne 10f",
+    "movq rax, xmm15", "cmp rax, r12", "jne 10f",
+    "fistp qword ptr [rbx + 8]", "cmp [rbx + 8], r12", "jne 10f",
+    "stmxcsr [rbx + 16]", "cmp [rbx + 16], r15d", "jne 10f",
+    "mov rcx, r13", "mov eax, 1", "int 0x80", "ud2",
     "10:", "mov ecx, 2", "mov eax, 1", "int 0x80", "ud2",
     "rustic_job_end:",
     ".text",
@@ -288,7 +336,6 @@ pub fn job_image() -> &'static [u8] {
     unsafe { core::slice::from_raw_parts(entry, size) }
 }
 
-#[derive(Default)]
 #[repr(C)]
 pub(crate) struct Context {
     r15: u64,
@@ -311,6 +358,7 @@ pub(crate) struct Context {
     rflags: u64,
     rsp: u64,
     ss: u64,
+    float: FloatState,
 }
 
 impl Context {
@@ -322,7 +370,21 @@ impl Context {
             rflags: 0x202,
             rsp: USER_STACK_TOP as u64,
             ss: USER_DATA as u64,
-            ..Self::default()
+            float: FloatState::INITIAL,
+            r15: 0,
+            r14: 0,
+            r13: 0,
+            r12: 0,
+            r11: 0,
+            r10: 0,
+            r9: 0,
+            r8: 0,
+            rdi: 0,
+            rsi: 0,
+            rbp: 0,
+            rbx: 0,
+            rdx: 0,
+            rax: 0,
         }
     }
 }
@@ -361,6 +423,7 @@ unsafe extern "efiapi" fn resume(_context: *mut Context) -> usize {
     naked_asm!(
         "push rbx", "push rbp", "push rsi", "push rdi", "push r12", "push r13", "push r14", "push r15",
         "pushfq", "cli", "mov [rip + {saved}], rsp", "mov rax, rcx",
+        "fxsave64 [rip + {kernel_float}]", "fxrstor64 [rax + {float}]",
         "push qword ptr [rax+{ss}]", "push qword ptr [rax+{rsp}]", "push qword ptr [rax+{flags}]",
         "push qword ptr [rax+{cs}]", "push qword ptr [rax+{rip}]",
         "mov r15, [rax+{r15}]", "mov r14, [rax+{r14}]", "mov r13, [rax+{r13}]", "mov r12, [rax+{r12}]",
@@ -368,6 +431,7 @@ unsafe extern "efiapi" fn resume(_context: *mut Context) -> usize {
         "mov rdi, [rax+{rdi}]", "mov rsi, [rax+{rsi}]", "mov rbp, [rax+{rbp}]", "mov rbx, [rax+{rbx}]",
         "mov rdx, [rax+{rdx}]", "mov rcx, [rax+{rcx}]", "mov rax, [rax+{rax}]", "iretq",
         saved = sym SAVED_KERNEL_STACK,
+        kernel_float = sym SAVED_KERNEL_FLOAT, float = const core::mem::offset_of!(Context, float),
         ss = const core::mem::offset_of!(Context, ss), rsp = const core::mem::offset_of!(Context, rsp),
         flags = const core::mem::offset_of!(Context, rflags), cs = const core::mem::offset_of!(Context, cs),
         rip = const core::mem::offset_of!(Context, rip), r15 = const core::mem::offset_of!(Context, r15),
@@ -383,13 +447,16 @@ unsafe extern "efiapi" fn resume(_context: *mut Context) -> usize {
 
 #[unsafe(naked)]
 pub(crate) extern "efiapi" fn preempt() {
-    // Push in reverse Context field order. The CPU already saved RIP through SS.
+    // Push the integer frame in reverse order. The CPU already saved RIP through SS.
     naked_asm!(
         "push rax", "push rcx", "push rdx", "push rbx", "push rbp", "push rsi", "push rdi",
         "push r8", "push r9", "push r10", "push r11", "push r12", "push r13", "push r14", "push r15",
-        "cld", "mov rsi, rsp", "mov rdi, [rip + {target}]", "mov ecx, {words}", "rep movsq",
+        "cld", "mov rsi, rsp", "mov rdi, [rip + {target}]", "fxsave64 [rdi + {float}]",
+        "mov ecx, {words}", "rep movsq",
         "mov eax, {status}", "jmp {finish}", target = sym PREEMPT_CONTEXT,
-        words = const size_of::<Context>() / size_of::<u64>(), status = const PREEMPTED, finish = sym finish,
+        float = const core::mem::offset_of!(Context, float),
+        words = const core::mem::offset_of!(Context, float) / size_of::<u64>(),
+        status = const PREEMPTED, finish = sym finish,
     );
 }
 
@@ -469,11 +536,13 @@ unsafe extern "efiapi" fn enter(_entry: usize, _stack: usize, _probe: usize) -> 
     naked_asm!(
         "push rbx", "push rbp", "push rsi", "push rdi", "push r12", "push r13", "push r14", "push r15",
         "pushfq", "cli", "mov [rip + {saved}], rsp", "mov rax, [rsp]", "and eax, 0x202", "or eax, 2",
+        "fxsave64 [rip + {kernel_float}]", "fxrstor64 [rip + {initial_float}]",
         "push {user_data}", "push rdx", "push rax", "push {user_code}", "push rcx",
         "xor eax, eax", "xor ebx, ebx", "xor ecx, ecx", "xor edx, edx", "xor esi, esi", "xor edi, edi",
         "xor ebp, ebp", "xor r9d, r9d", "xor r10d, r10d", "xor r11d, r11d", "xor r12d, r12d",
         "xor r13d, r13d", "xor r14d, r14d", "xor r15d, r15d", "iretq",
         saved = sym SAVED_KERNEL_STACK, user_data = const USER_DATA, user_code = const USER_CS,
+        kernel_float = sym SAVED_KERNEL_FLOAT, initial_float = sym INITIAL_USER_FLOAT,
     );
 }
 
@@ -525,8 +594,10 @@ user_exception!(user_fault_with_error_entry, 16);
 pub(crate) extern "efiapi" fn finish() {
     naked_asm!(
         "mov rdx, [rip + {saved}]", "test rdx, rdx", "jz {fatal}", "mov rsp, rdx",
+        "fxrstor64 [rip + {kernel_float}]",
         "mov qword ptr [rip + {saved}], 0", "mov dx, {data}", "mov ss, dx", "mov ds, dx", "mov es, dx",
         "popfq", "pop r15", "pop r14", "pop r13", "pop r12", "pop rdi", "pop rsi", "pop rbp", "pop rbx", "ret",
         saved = sym SAVED_KERNEL_STACK, data = const KERNEL_DATA, fatal = sym crate::machine::exception_entry,
+        kernel_float = sym SAVED_KERNEL_FLOAT,
     );
 }

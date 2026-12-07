@@ -33,6 +33,7 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
     let info = unsafe { info.read() };
     user::install_segments();
     machine::install_idt();
+    user::enable_float_state();
     machine::log(format_args!(
         "rustic kernel: entered after exit boot services\n"
     ));

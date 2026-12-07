@@ -145,12 +145,17 @@ def verify_creation(vm, output, persistent=True):
     vm.serial.expect("background jobs queued")
     vm.key("f2")
     switches = vm.serial.expect_pattern(rb"(?s).*?jobs: complete").group(0)
+    # These exit codes require both jobs to recover their own x87, XMM, MXCSR and data state.
     for marker in (b"jobs: task 1 preempted", b"jobs: task 2 preempted", b"graphite: focused Files",
                    b"jobs: task 1 exited 41", b"jobs: task 2 exited 42"):
         if marker not in switches:
             raise RuntimeError(f"Missing progress between task slices: {marker!r} in {switches!r}")
     vm.key("f1")
     vm.serial.expect("graphite: focused Terminal")
+    vm.type_text("run")
+    vm.key("ret")
+    vm.serial.expect("hello from user mode")
+    vm.serial.expect("user exit code 91")
     vm.screenshot(output / "graphite-windows.png")
 
     vm.key("f3")

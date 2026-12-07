@@ -172,13 +172,14 @@ global_asm!(
     "cmp eax, 16",
     "jne 7f",
     "mov eax, 3",
-    "lea rcx, [rip + 8f]",
+    "movabs rcx, {file_name}",
     "mov edx, 11",
     "int 0x80",
     "test rax, rax",
     "js 7f",
     "mov r12, rax",
-    "sub rsp, 32",
+    "movabs r13, {result}",
+    "cmp qword ptr [r13], 0", "jne 7f",
     // A read into the executable page must fail and leave the file cursor at zero.
     "mov eax, 4",
     "mov rcx, r12",
@@ -190,14 +191,14 @@ global_asm!(
     // Read in two operations to exercise the cursor, then write the joined bytes.
     "mov eax, 4",
     "mov rcx, r12",
-    "mov rdx, rsp",
+    "mov rdx, r13",
     "mov r8d, 8",
     "int 0x80",
     "cmp eax, 8",
     "jne 7f",
     "mov eax, 4",
     "mov rcx, r12",
-    "lea rdx, [rsp + 8]",
+    "lea rdx, [r13 + 8]",
     "mov r8d, 10",
     "int 0x80",
     "cmp eax, 10",
@@ -209,13 +210,13 @@ global_asm!(
     "jne 7f",
     "mov eax, 4",
     "mov rcx, r12",
-    "mov rdx, rsp",
+    "mov rdx, r13",
     "mov r8d, 1",
     "int 0x80",
     "cmp rax, -1",
     "jne 7f",
     "mov eax, 2",
-    "mov rcx, rsp",
+    "mov rcx, r13",
     "mov edx, 18",
     "int 0x80",
     "cmp eax, 18",
@@ -232,10 +233,10 @@ global_asm!(
     "6:",
     ".ascii \"hello from disk\"",
     ".byte 10",
-    "8:",
-    ".ascii \"welcome.txt\"",
     "rustic_disk_program_end:",
     ".text",
+    file_name = const crate::paging::USER_DATA,
+    result = const crate::paging::USER_DATA + 32,
 );
 
 unsafe extern "C" {
@@ -261,17 +262,18 @@ pub fn disk_image() -> &'static [u8] {
 
 pub fn run(program: Program<'_>, volume: &Storage) -> Outcome {
     let offset_of = |entry: *const u8| entry as usize - addr_of!(rustic_user_start) as usize;
-    let (image, offset, probe) = match program {
-        Program::Demo => (image(), 0, 0),
+    let (image, data, offset, probe): (&[u8], &[u8], usize, usize) = match program {
+        Program::Demo => (image(), &[], 0, 0),
         Program::Guard => (
             image(),
+            &[],
             offset_of(addr_of!(rustic_user_guard)),
             addr_of!(KERNEL_SENTINEL) as usize,
         ),
-        Program::Spin => (image(), offset_of(addr_of!(rustic_user_spin)), 0),
-        Program::File(file) => (file.bytes, file.entry_offset, 0),
+        Program::Spin => (image(), &[], offset_of(addr_of!(rustic_user_spin)), 0),
+        Program::File(file) => (file.code, file.data, file.entry_offset, 0),
     };
-    crate::paging::install_user_image(image);
+    crate::paging::install_user_image(image, data);
     crate::paging::reset_user_stack();
     unsafe {
         OUTPUT_LEN = 0;

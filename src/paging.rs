@@ -24,6 +24,7 @@ const EFER: u32 = 0xc000_0080;
 const EFER_NXE: u32 = 1 << 11;
 const USER_PML4_SLOT: usize = 2;
 pub const USER_CODE: usize = USER_PML4_SLOT << 39;
+pub const USER_DATA: usize = USER_CODE + PAGE_BYTES;
 pub const USER_STACK_TOP: usize = USER_CODE + 4 * PAGE_BYTES;
 
 #[repr(C, align(4096))]
@@ -43,6 +44,7 @@ struct Tables {
     user_directory: Table,
     user_pages: Table,
     user_code: Table,
+    user_data: Table,
     user_stack: Table,
 }
 
@@ -55,6 +57,7 @@ static mut TABLES: Tables = Tables {
     user_directory: Table::EMPTY,
     user_pages: Table::EMPTY,
     user_code: Table::EMPTY,
+    user_data: Table::EMPTY,
     user_stack: Table::EMPTY,
 };
 
@@ -84,6 +87,8 @@ fn map_user_program(tables: &mut Tables) -> bool {
     let code = addr_of_mut!(tables.user_code).cast::<u8>();
     unsafe { core::ptr::copy_nonoverlapping(image.as_ptr(), code, image.len()) };
     tables.user_pages.0[0] = code as u64 | PRESENT | USER;
+    tables.user_pages.0[1] =
+        addr_of_mut!(tables.user_data) as u64 | PRESENT | USER | WRITABLE | NO_EXECUTE;
     tables.user_pages.0[3] =
         addr_of_mut!(tables.user_stack) as u64 | PRESENT | USER | WRITABLE | NO_EXECUTE;
     true
@@ -94,58 +99,62 @@ pub fn reset_user_stack() {
     unsafe { core::ptr::write_bytes(stack, 0, PAGE_BYTES) };
 }
 
-pub fn install_user_image(image: &[u8]) {
-    assert!(!image.is_empty() && image.len() <= PAGE_BYTES);
-    let code = unsafe { addr_of_mut!(TABLES.user_code).cast::<u8>() };
-    unsafe {
-        core::ptr::copy_nonoverlapping(image.as_ptr(), code, image.len());
-        code.add(image.len())
-            .write_bytes(0, PAGE_BYTES - image.len());
+pub fn install_user_image(code: &[u8], data: &[u8]) {
+    assert!(!code.is_empty() && code.len() <= PAGE_BYTES && data.len() <= PAGE_BYTES);
+    for (source, backing) in [
+        (code, unsafe { addr_of_mut!(TABLES.user_code).cast::<u8>() }),
+        (data, unsafe { addr_of_mut!(TABLES.user_data).cast::<u8>() }),
+    ] {
+        unsafe {
+            core::ptr::copy_nonoverlapping(source.as_ptr(), backing, source.len());
+            backing
+                .add(source.len())
+                .write_bytes(0, PAGE_BYTES - source.len());
+        }
     }
 }
 
+fn user_backing(address: usize, count: usize, write: bool) -> Option<*mut u8> {
+    let end = address.checked_add(count)?;
+    for (start, backing, writable) in [
+        (
+            USER_CODE,
+            unsafe { addr_of_mut!(TABLES.user_code).cast::<u8>() },
+            false,
+        ),
+        (
+            USER_DATA,
+            unsafe { addr_of_mut!(TABLES.user_data).cast::<u8>() },
+            true,
+        ),
+        (
+            USER_STACK_TOP - PAGE_BYTES,
+            unsafe { addr_of_mut!(TABLES.user_stack).cast::<u8>() },
+            true,
+        ),
+    ] {
+        if address >= start && end <= start + PAGE_BYTES && (!write || writable) {
+            return Some(unsafe { backing.add(address - start) });
+        }
+    }
+    None
+}
+
 pub fn copy_user_bytes(address: usize, destination: &mut [u8]) -> bool {
-    let end = match address.checked_add(destination.len()) {
-        Some(end) => end,
-        None => return false,
-    };
-    let stack = USER_STACK_TOP - PAGE_BYTES;
-    let (start, backing) = if address >= USER_CODE && end <= USER_CODE + PAGE_BYTES {
-        (USER_CODE, unsafe {
-            addr_of_mut!(TABLES.user_code).cast::<u8>()
-        })
-    } else if address >= stack && end <= USER_STACK_TOP {
-        (stack, unsafe {
-            addr_of_mut!(TABLES.user_stack).cast::<u8>()
-        })
-    } else {
+    let Some(backing) = user_backing(address, destination.len(), false) else {
         return false;
     };
     // Read the supervisor mapping of a validated user buffer. This works even
     // with supervisor access prevention enabled on the user mappings themselves.
-    unsafe {
-        core::ptr::copy_nonoverlapping(
-            backing.add(address - start),
-            destination.as_mut_ptr(),
-            destination.len(),
-        )
-    };
+    unsafe { core::ptr::copy_nonoverlapping(backing, destination.as_mut_ptr(), destination.len()) };
     true
 }
 
 pub fn write_user_bytes(address: usize, bytes: &[u8]) -> bool {
-    let stack = USER_STACK_TOP - PAGE_BYTES;
-    if address < stack
-        || address
-            .checked_add(bytes.len())
-            .is_none_or(|end| end > USER_STACK_TOP)
-    {
+    let Some(backing) = user_backing(address, bytes.len(), true) else {
         return false;
-    }
-    let backing = unsafe { addr_of_mut!(TABLES.user_stack).cast::<u8>() };
-    unsafe {
-        core::ptr::copy_nonoverlapping(bytes.as_ptr(), backing.add(address - stack), bytes.len())
     };
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), backing, bytes.len()) };
     true
 }
 

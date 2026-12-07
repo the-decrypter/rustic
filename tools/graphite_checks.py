@@ -156,6 +156,7 @@ def verify_elf_launch(vm):
                               ("sample", ("created /demo.elf",)),
                               ("sample", ("name already exists",)),
                               ("exec demo.elf", ("hello from disk", "Welcome to rustic.", "user exit code 42")),
+                              ("exec demo.elf", ("hello from disk", "Welcome to rustic.", "user exit code 42")),
                               ("run", ("hello from user mode", "user exit code 91"))):
         vm.type_text(command)
         vm.key("ret")
@@ -279,5 +280,9 @@ def verify_snapshot(path: Path):
     ):
         raise RuntimeError(f"Unexpected persisted transfers: {found}")
     _, kind, binary = entries[0, b"demo.elf"]
-    if kind != 2 or not binary.startswith(b"\x7fELF\x02\x01\x01"):
-        raise RuntimeError("The executable file was not persisted as an ELF image")
+    if kind != 2 or not binary.startswith(b"\x7fELF\x02\x01\x01") or unpack_program_count(binary) != 2:
+        raise RuntimeError("The two-segment ELF executable was not persisted")
+
+
+def unpack_program_count(binary):
+    return struct.unpack_from("<H", binary, 56)[0] if len(binary) >= 58 else 0

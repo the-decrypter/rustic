@@ -4,6 +4,8 @@ use core::mem::size_of;
 use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use crate::irq_input;
+
 const COM1: u16 = 0x3f8;
 const PIC1: u16 = 0x20;
 const PIC2: u16 = 0xa0;
@@ -104,6 +106,8 @@ pub fn install_idt() {
     for index in 0..256 {
         let entry = match index {
             PIC1_VECTOR => timer_entry as *const (),
+            0x21 => keyboard_entry as *const (),
+            0x2c => pointer_entry as *const (),
             0x27 | 0xff => spurious_entry as *const (),
             0x2f => spurious_slave_entry as *const (),
             _ => exception_entry as *const (),
@@ -138,6 +142,35 @@ extern "efiapi" fn timer_entry() {
     );
 }
 
+// The x86-64 UEFI target disables SSE. Preserve all volatile integer registers
+// before calling Rust, and save the pre-alignment RSP in a nonvolatile register.
+macro_rules! ps2_handler {
+    ($name:ident, $slave:expr) => {
+        #[unsafe(naked)]
+        extern "efiapi" fn $name() {
+            naked_asm!(
+                "push rax", "push rcx", "push rdx", "push r8", "push r9", "push r10", "push r11", "push rbx",
+                "mov rbx, rsp", "and rsp, -16", "sub rsp, 32", "cld",
+                "mov ecx, {slave}", "call {handler}",
+                "mov rsp, rbx",
+                "pop rbx", "pop r11", "pop r10", "pop r9", "pop r8", "pop rdx", "pop rcx", "pop rax", "iretq",
+                slave = const $slave, handler = sym ps2_interrupt,
+            );
+        }
+    };
+}
+
+ps2_handler!(keyboard_entry, 0);
+ps2_handler!(pointer_entry, 1);
+
+extern "efiapi" fn ps2_interrupt(from_slave: u32) {
+    irq_input::capture();
+    if from_slave != 0 {
+        out(PIC2, 0x20);
+    }
+    out(PIC1, 0x20);
+}
+
 #[unsafe(naked)]
 extern "efiapi" fn spurious_entry() {
     naked_asm!("iretq");
@@ -159,7 +192,7 @@ pub fn ticks() -> u64 {
     TIMER_TICKS.load(Ordering::Relaxed)
 }
 
-pub fn start_timer() -> bool {
+pub fn start_timer(keyboard_irq: bool, pointer_irq: bool) -> bool {
     // Remap both 8259 PICs away from the architectural exception vectors.
     let pic = |port, value| {
         out(port, value);
@@ -176,12 +209,20 @@ pub fn start_timer() -> bool {
     pic(PIC1 + 1, 0xff);
     pic(PIC2 + 1, 0xff);
 
-    // Program PIT channel zero for a periodic square-free rate generator.
+    // Program PIT channel zero in periodic rate-generator mode.
     out(0x43, 0x34);
     let [low, high] = PIT_DIVISOR.to_le_bytes();
     out(0x40, low);
     out(0x40, high);
-    pic(PIC1 + 1, 0xfe);
+    let mut primary_mask = 0xfe;
+    if keyboard_irq {
+        primary_mask &= !0x02;
+    }
+    if pointer_irq {
+        primary_mask &= !0x04;
+        pic(PIC2 + 1, 0xef);
+    }
+    pic(PIC1 + 1, primary_mask);
     unsafe { asm!("sti", options(nomem, nostack)) };
 
     // A bounded check avoids halting forever if the platform lacks legacy IRQ routing.
@@ -195,12 +236,16 @@ pub fn start_timer() -> bool {
     }
     unsafe { asm!("cli", options(nomem, nostack)) };
     pic(PIC1 + 1, 0xff);
+    pic(PIC2 + 1, 0xff);
     false
 }
 
-pub fn idle(timer_online: bool) {
-    let status = input(0x64);
-    if status != 0xff && status & 1 != 0 {
+pub fn idle(timer_online: bool, input_irq: bool) {
+    if if input_irq {
+        irq_input::queued()
+    } else {
+        irq_input::pending()
+    } {
         return;
     }
     if timer_online {
@@ -264,51 +309,53 @@ pub struct Input {
     control: u8,
     packet: [u8; 3],
     packet_len: usize,
+    pub interrupt_driven: bool,
+    dropped: usize,
 }
 
 impl Input {
     pub fn init_mouse(&mut self) -> bool {
-        fn command(port: u16, byte: u8) -> bool {
-            for _ in 0..16_384 {
-                let status = input(0x64);
-                if status != 0xff && status & 2 == 0 {
-                    out(port, byte);
-                    return true;
-                }
-            }
-            false
-        }
         fn mouse(byte: u8) -> bool {
-            if !command(0x64, 0xd4) || !command(0x60, byte) {
+            if !irq_input::send(0x64, 0xd4) || !irq_input::send(0x60, byte) {
                 return false;
             }
             for _ in 0..16_384 {
-                let status = input(0x64);
-                if status != 0xff && status & 1 != 0 {
-                    let response = input(0x60);
-                    if status & 0x20 != 0 {
-                        return response == 0xfa;
+                if let Some(sample) = irq_input::read_controller() {
+                    if sample.auxiliary {
+                        return sample.byte == 0xfa;
                     }
                 }
             }
             false
         }
-        command(0x64, 0xa8) && mouse(0xf6) && mouse(0xf4)
+        irq_input::send(0x64, 0xa8) && mouse(0xf6) && mouse(0xf4)
     }
 
     pub fn poll(&mut self) -> Option<Event> {
-        let status = input(0x64);
-        if status == 0xff || status & 1 == 0 {
-            return None;
+        if self.interrupt_driven {
+            let dropped = irq_input::stats().2;
+            if dropped != self.dropped {
+                self.dropped = dropped;
+                self.extended = false;
+                self.shift = 0;
+                self.control = 0;
+                self.packet_len = 0;
+            }
         }
-        let byte = input(0x60);
-        if status & 0xc0 != 0 {
-            return None;
-        }
-        if status & 0x20 != 0 {
-            self.mouse_packet(byte).map(Event::Pointer)
-        } else {
-            self.key(byte).map(Event::Key)
+        loop {
+            let sample = if self.interrupt_driven {
+                irq_input::take()
+            } else {
+                irq_input::read_controller()
+            }?;
+            let event = if sample.auxiliary {
+                self.mouse_packet(sample.byte).map(Event::Pointer)
+            } else {
+                self.key(sample.byte).map(Event::Key)
+            };
+            if event.is_some() {
+                return event;
+            }
         }
     }
 

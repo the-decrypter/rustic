@@ -5,6 +5,7 @@ use core::ptr::addr_of_mut;
 use crate::boot::BootInfo;
 use crate::files::{Action, Files};
 use crate::graphite::{Desktop, HISTORY_LEN, LINE_LEN};
+use crate::irq_input;
 use crate::machine::{self, Event, Input, Key};
 use crate::memory::FramePool;
 use crate::paging;
@@ -67,7 +68,9 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
         Desktop::new(framebuffer, pointer)
     });
     let mut files = Files::new();
-    let timer_online = machine::start_timer();
+    let input_irq_ready = irq_input::configure(pointer);
+    let timer_online = machine::start_timer(input_irq_ready, input_irq_ready && pointer);
+    input.interrupt_driven = input_irq_ready && timer_online;
     if timer_online {
         machine::log(format_args!(
             "rustic kernel: {} hz interrupt timer ready\n",
@@ -76,6 +79,12 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
     } else {
         machine::log(format_args!("rustic kernel: interrupt timer unavailable\n"));
     }
+    let input_mode = if input.interrupt_driven {
+        "interrupts ready"
+    } else {
+        "polling active"
+    };
+    machine::log(format_args!("graphite: ps/2 {input_mode}\n"));
     let mut shell = Shell::new(info, frames, timer_online);
     if let Some(desktop) = &desktop {
         desktop.fit_files(&mut files);
@@ -124,7 +133,7 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
             _ => None,
         };
         let Some(key) = key else {
-            machine::idle(timer_online);
+            machine::idle(timer_online, input.interrupt_driven);
             continue;
         };
         shell.handle(key);
@@ -195,7 +204,7 @@ impl Shell {
                 match input.trim() {
                     "" => {}
                     "help" => {
-                        self.record(format_args!("help about memory uptime clear"));
+                        self.record(format_args!("help about memory uptime input clear"));
                         self.record(format_args!("f1 terminal  f2 files"));
                     }
                     "about" => self.record(format_args!(
@@ -211,6 +220,12 @@ impl Shell {
                         self.record(format_args!("{free} free kernel frames"));
                     }
                     "clear" => self.history.fill([0; LINE_LEN]),
+                    "input" => {
+                        let (keyboard, pointer, dropped) = irq_input::stats();
+                        self.record(format_args!("ps2 keyboard irq {keyboard}"));
+                        self.record(format_args!("ps2 pointer irq {pointer}"));
+                        self.record(format_args!("ps2 dropped bytes {dropped}"));
+                    }
                     "uptime" if self.timer_online => {
                         let ticks = machine::ticks();
                         self.record(format_args!("uptime {} s", ticks / machine::TIMER_HZ));

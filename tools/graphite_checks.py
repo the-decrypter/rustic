@@ -53,6 +53,7 @@ def boot(vm, persistent=True):
     vm.serial.expect("graphite: framebuffer")
     vm.serial.expect("files: data disk ready" if persistent else "files: session storage ready")
     vm.serial.expect("rustic kernel: 100 hz interrupt timer ready")
+    vm.serial.expect("graphite: ps/2 interrupts ready")
     vm.serial.expect("rustic kernel: input ready")
 
 
@@ -107,7 +108,7 @@ def verify_creation(vm, output, persistent=True):
     vm.key("backspace")
     vm.type_text("p")
     vm.key("ret")
-    vm.serial.expect("help about memory uptime clear")
+    vm.serial.expect("help about memory uptime input clear")
     verify_timer(vm)
     vm.screenshot(output / "graphite-windows.png")
 
@@ -217,6 +218,15 @@ def verify_pointer(vm, width, height, output):
     vm.left(False)
     vm.serial.expect(f"graphite: resized Files {left + 32} {top - 16} {win_w + 24} {win_h + 20}")
     vm.screenshot(output / "files-resized.png")
+    vm.key("f1")
+    vm.serial.expect("graphite: focused Terminal")
+    vm.type_text("input")
+    vm.key("ret")
+    keyboard = int(vm.serial.expect_pattern(rb"ps2 keyboard irq (\d+)\r?\n").group(1))
+    pointer = int(vm.serial.expect_pattern(rb"ps2 pointer irq (\d+)\r?\n").group(1))
+    vm.serial.expect("ps2 dropped bytes 0")
+    if keyboard == 0 or pointer == 0:
+        raise RuntimeError("Both devices must deliver events through hardware IRQ handlers")
 
 
 def verify_snapshot(path: Path):

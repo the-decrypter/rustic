@@ -6,6 +6,7 @@ mod disk;
 mod files;
 mod framebuffer;
 mod graphite;
+mod irq_input;
 mod kernel;
 mod machine;
 mod memory;

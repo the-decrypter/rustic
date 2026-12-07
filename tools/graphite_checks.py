@@ -120,6 +120,11 @@ def verify_creation(vm, output, persistent=True):
         for marker in expected:
             vm.serial.expect(marker)
     verify_elf_launch(vm)
+    vm.type_text("jobs")
+    vm.key("ret")
+    switches = vm.serial.expect_pattern(rb"(?s)jobs: task 1 preempted.*jobs: task 2 preempted.*jobs: complete").group(0)
+    if b"jobs: task 1 exited 41" not in switches or b"jobs: task 2 exited 42" not in switches:
+        raise RuntimeError(f"Both tasks must resume and exit with their own state: {switches!r}")
     vm.screenshot(output / "graphite-windows.png")
 
     vm.key("f3")

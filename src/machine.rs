@@ -144,11 +144,13 @@ extern "efiapi" fn timer_entry() {
         // While running a user task, stop it at the configured tick deadline.
         "test byte ptr [rsp+16], 3", "jz 2f",
         "mov rax, [rip + {ticks}]", "cmp rax, [rip + {deadline}]", "jb 2f",
-        "mov eax, {timeout}", "jmp {finish}", "2:",
+        "cmp qword ptr [rip + {context}], 0", "je 3f", "pop rax", "jmp {preempt}",
+        "3:", "mov eax, {timeout}", "jmp {finish}", "2:",
         "pop rax",
         "iretq",
         ticks = sym TIMER_TICKS, deadline = sym crate::user::DEADLINE,
         timeout = const crate::user::TIMED_OUT, finish = sym crate::user::finish,
+        context = sym crate::user::PREEMPT_CONTEXT, preempt = sym crate::user::preempt,
     );
 }
 

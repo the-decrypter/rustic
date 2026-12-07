@@ -220,7 +220,7 @@ impl Shell {
                     "" => {}
                     "help" => {
                         self.record(format_args!("help about memory uptime input clear"));
-                        self.record(format_args!("run guard limit sample exec"));
+                        self.record(format_args!("run guard limit sample exec jobs"));
                         self.record(format_args!("f1 terminal  f2 files"));
                     }
                     "about" => self.record(format_args!(
@@ -250,6 +250,7 @@ impl Shell {
                     "uptime" => self.record(format_args!("interrupt timer unavailable")),
                     "run" | "guard" | "limit" => self.run_user(input.trim(), storage),
                     "sample" => self.write_sample(storage),
+                    "jobs" => self.run_jobs(storage),
                     "exec" => self.record(format_args!("exec <path>")),
                     command if command.starts_with("exec ") => {
                         self.exec_file(storage, command[5..].trim())
@@ -320,6 +321,22 @@ impl Shell {
             self.record(format_args!("kernel memory denied to user mode"));
         } else {
             self.record(format_args!("user exit code {status}"));
+        }
+    }
+
+    fn run_jobs(&mut self, storage: &Storage) {
+        if !self.user_ready || !self.timer_online {
+            self.record(format_args!("user mode or runtime timer unavailable"));
+            return;
+        }
+        let jobs = crate::scheduler::run(storage);
+        for (index, result) in jobs.into_iter().enumerate() {
+            let id = index + 1;
+            if let Some(status) = result {
+                self.record(format_args!("task {id} exited {status}"));
+            } else {
+                self.record(format_args!("task {id} reached the slice limit"));
+            }
         }
     }
 }

@@ -12,6 +12,7 @@ mod kernel;
 mod machine;
 mod memory;
 mod paging;
+mod scheduler;
 mod storage;
 mod user;
 mod user_files;

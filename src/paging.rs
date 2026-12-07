@@ -99,6 +99,26 @@ pub fn reset_user_stack() {
     unsafe { core::ptr::write_bytes(stack, 0, PAGE_BYTES) };
 }
 
+pub fn restore_user_stack(bytes: &[u8; PAGE_BYTES]) {
+    let stack = unsafe { addr_of_mut!(TABLES.user_stack).cast::<u8>() };
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), stack, PAGE_BYTES) };
+}
+
+pub fn save_user_memory(data: &mut [u8; PAGE_BYTES], stack: &mut [u8; PAGE_BYTES]) {
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            addr_of_mut!(TABLES.user_data).cast::<u8>(),
+            data.as_mut_ptr(),
+            PAGE_BYTES,
+        );
+        core::ptr::copy_nonoverlapping(
+            addr_of_mut!(TABLES.user_stack).cast::<u8>(),
+            stack.as_mut_ptr(),
+            PAGE_BYTES,
+        );
+    }
+}
+
 pub fn install_user_image(code: &[u8], data: &[u8]) {
     assert!(!code.is_empty() && code.len() <= PAGE_BYTES && data.len() <= PAGE_BYTES);
     for (source, backing) in [

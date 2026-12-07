@@ -1,6 +1,6 @@
 # Rustic Graphite handoff
 
-Graphite v0.12.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, an interrupt-driven keyboard and mouse path, and an ELF loader for static native programs with separate code and data and read-only access to volume files.
+Graphite v0.13.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, interrupt-driven input, an ELF loader with read-only file access, and a bounded user task scheduler.
 
 ## Implementation
 
@@ -14,6 +14,7 @@ Graphite v0.12.0 boots Rustic’s original x86-64 kernel after UEFI handoff and 
 | User-mode entry, segmentation, privilege stack, and exit gate | `src/user.rs` |
 | Native ELF header validation and sample file | `src/elf.rs` |
 | Scoped, read-only user file handles | `src/user_files.rs` |
+| Timer-preempted test task queue | `src/scheduler.rs` |
 | Window focus, stacking, movement, resize, maximize and visibility | `src/windows.rs` |
 | Software repaint, app shelf, title bars, pointer, and app drawing | `src/graphite.rs`, `src/framebuffer.rs` |
 | Folder navigation, file operations, text editing | `src/files.rs` |
@@ -25,11 +26,11 @@ Graphite hosts Files, Editor, and Terminal in the kernel’s single input loop. 
 
 The bootstrap page tables identity-map the low supervisor memory needed by the kernel and framebuffer. The kernel builds them from the UEFI map, leaves page zero unmapped, and verifies that CR3 points at the new tables. A separate high virtual range gives programs read-only executable code, writable non-executable data and stack pages, and an unmapped guard page. The kernel retains firmware paging if required memory lies outside its supported low-memory range or if the firmware uses five-level paging. [Intel system programming manuals](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
 
-The kernel installs its own GDT and task state segment. A synchronous Terminal command uses `iretq` to enter privilege level 3. Interrupts switch to a separate kernel stack. The syscall handler validates buffers against the user code and stack mappings and collects at most 128 bytes of text per invocation. The exit gate, user page-fault path, and runtime timer can restore the original kernel context. Only one user invocation runs at a time.
+The kernel installs its own GDT and task state segment. A synchronous Terminal command uses `iretq` to enter privilege level 3. Interrupts switch to a separate kernel stack. The syscall handler validates buffers against user mappings and collects at most 128 bytes of text per invocation. The exit gate, user page-fault path, and runtime timer can restore the original kernel context. `jobs` uses a two-tick scheduling quantum and preserves integer registers, writable data, and stack for two built-in tasks. It copies saved writable pages through the shared user mapping between slices. File handles and output are per slice in this test queue. Ordinary `exec` remains synchronous.
 
 The native ELF loader accepts ELF64, little-endian, x86-64 `ET_EXEC` files with a read/execute `PT_LOAD` at `0x0000010000000000` and an optional read/write `PT_LOAD` at `0x0000010000001000`. Each segment fits within one page, and the entry point must be inside backed executable bytes. The kernel clears uninitialized data before each launch. The initial ABI uses `int 0x80` with syscall number in `eax`. Call 1 exits with the low byte of `ecx`. Call 2 writes up to the remaining output capacity from a user address in `rcx` with the byte count in `rdx` and returns the accepted count in `rax`. An invalid buffer or count returns `-1`. [ELF program loading specification](https://refspecs.linuxfoundation.org/elf/elfspec.pdf)
 
-Call 3 opens a volume path with pointer and length in `rcx` and `rdx` and returns a read-only descriptor. Call 4 reads using the descriptor in `rcx`, a destination in `rdx`, and the requested byte count in `r8`. Read destinations must be within a writable user page. A successful read advances the cursor and returns its byte count, or zero at EOF. Call 5 closes the descriptor in `rcx`. Each invocation can open four handles. Invalid handles, paths, or buffers return `-1`, and user handles are cleared after exit.
+Call 3 opens a volume path with pointer and length in `rcx` and `rdx` and returns a read-only descriptor. Call 4 reads using the descriptor in `rcx`, a destination in `rdx`, and the requested byte count in `r8`. Read destinations must be within a writable user page. A successful read advances the cursor and returns its byte count, or zero at EOF. Call 5 closes the descriptor in `rcx`. Call 6 returns the current kernel timer tick count. Each invocation can open four handles. Invalid handles, paths, or buffers return `-1`, and user handles are cleared after exit.
 
 The VDI or raw data image is dedicated to Rustic. The IDE driver checks sector zero for the Rustic marker before issuing writes. The volume alternates between two checksummed snapshots and flushes data before publishing the new snapshot header. If the newest snapshot has damaged data, the prior valid one is used. If both fail validation, the disk is left intact and Files uses session storage. The snapshot format is specific to this development build.
 
@@ -43,8 +44,10 @@ The [README](README.md) has the build and test commands. The smoke runs write se
 
 Both VM suites verify terminal output and exit code 91, a rejected syscall buffer, a user-mode page fault when a built-in probe reads mapped supervisor memory, and a runtime interrupt that stops a spinning user task. The `sample` and `exec` checks verify loading a persisted two-segment ELF file, reading part of a document into a data page, rejecting writes into executable memory, and rejecting a closed descriptor. A second launch of the sample verifies the data page was reinitialized. QEMU also executed a persisted v0.11.0 single-segment sample on the new kernel.
 
+The `jobs` smoke check requires both built-in tasks to be interrupted and then exit with their own expected result. The tasks check their saved writable data after resuming.
+
 The Windows gate also tests booting from a GPT disk without a DVD when given a boot image. The QEMU check reopens a file from the separate Rustic data disk. The VirtualBox check converts the raw boot image to a VDI, boots it, and opens a folder in Files with a separate data VDI attached. The boot image has primary and backup GPT tables and a FAT32 EFI system partition. [UEFI media access specification](https://uefi.org/specs/UEFI/2.11/13_Protocols_Media_Access.html)
 
 ## Scope
 
-This is a VM development build with three built-in windows, a limited text editor, and a small custom volume. It runs on one core. The 8259 PIC routes the 100 Hz PIT and PS/2 interrupts. When the legacy IRQ setup is unavailable, the kernel falls back to polling. Guest Additions, Windows host files and shared folders, general-purpose filesystems, process scheduling, general ELF support, an installer, Secure Boot signing, and physical hardware verification are pending. Licensing selection is pending.
+This is a VM development build with three built-in windows, a limited text editor, and a small custom volume. It runs on one core. The 8259 PIC routes the 100 Hz PIT and PS/2 interrupts. When the legacy IRQ setup is unavailable, the kernel falls back to polling. Guest Additions, Windows host files and shared folders, general-purpose filesystems, general process scheduling and ELF support, an installer, Secure Boot signing, and physical hardware verification are pending. Licensing selection is pending.

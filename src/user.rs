@@ -1,7 +1,7 @@
 use core::arch::{asm, global_asm, naked_asm};
 use core::mem::size_of;
-use core::ptr::{addr_of, addr_of_mut};
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::ptr::{addr_of, addr_of_mut, null_mut};
+use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
 use crate::paging::{USER_CODE, USER_STACK_TOP};
 use crate::storage::Storage;
@@ -16,8 +16,10 @@ const IRQ_STACK_BYTES: usize = 32 * 1024;
 pub const PAGE_FAULT: usize = 0x100;
 pub const TIMED_OUT: usize = 0x400;
 pub const USER_FAULT: usize = 0x500;
+pub const PREEMPTED: usize = 0x600;
 const OUTPUT_CAPACITY: usize = 128;
 pub(crate) static DEADLINE: AtomicU64 = AtomicU64::new(0);
+pub(crate) static PREEMPT_CONTEXT: AtomicPtr<Context> = AtomicPtr::new(null_mut());
 static mut OUTPUT: [u8; OUTPUT_CAPACITY] = [0; OUTPUT_CAPACITY];
 static mut OUTPUT_LEN: usize = 0;
 
@@ -234,6 +236,14 @@ global_asm!(
     ".ascii \"hello from disk\"",
     ".byte 10",
     "rustic_disk_program_end:",
+    ".globl rustic_job_start", ".globl rustic_job_end",
+    "rustic_job_start:",
+    "mov r12, rcx", "lea r13, [rcx + 40]", "movabs rbx, {file_name}", "mov [rbx], rcx",
+    "mov eax, 6", "int 0x80", "lea r14, [rax + 5]",
+    "9:", "pause", "mov eax, 6", "int 0x80", "cmp rax, r14", "jb 9b",
+    "cmp [rbx], r12", "jne 10f", "mov rcx, r13", "mov eax, 1", "int 0x80", "ud2",
+    "10:", "mov ecx, 2", "mov eax, 1", "int 0x80", "ud2",
+    "rustic_job_end:",
     ".text",
     file_name = const crate::paging::USER_DATA,
     result = const crate::paging::USER_DATA + 32,
@@ -246,6 +256,8 @@ unsafe extern "C" {
     static rustic_user_end: u8;
     static rustic_disk_program: u8;
     static rustic_disk_program_end: u8;
+    static rustic_job_start: u8;
+    static rustic_job_end: u8;
 }
 
 pub fn image() -> &'static [u8] {
@@ -258,6 +270,105 @@ pub fn disk_image() -> &'static [u8] {
     let entry = addr_of!(rustic_disk_program);
     let size = addr_of!(rustic_disk_program_end) as usize - entry as usize;
     unsafe { core::slice::from_raw_parts(entry, size) }
+}
+
+pub fn job_image() -> &'static [u8] {
+    let entry = addr_of!(rustic_job_start);
+    let size = addr_of!(rustic_job_end) as usize - entry as usize;
+    unsafe { core::slice::from_raw_parts(entry, size) }
+}
+
+#[derive(Default)]
+#[repr(C)]
+pub(crate) struct Context {
+    r15: u64,
+    r14: u64,
+    r13: u64,
+    r12: u64,
+    r11: u64,
+    r10: u64,
+    r9: u64,
+    r8: u64,
+    rdi: u64,
+    rsi: u64,
+    rbp: u64,
+    rbx: u64,
+    rdx: u64,
+    rcx: u64,
+    rax: u64,
+    rip: u64,
+    cs: u64,
+    rflags: u64,
+    rsp: u64,
+    ss: u64,
+}
+
+impl Context {
+    pub fn new(argument: u64) -> Self {
+        Self {
+            rcx: argument,
+            rip: USER_CODE as u64,
+            cs: USER_CS as u64,
+            rflags: 0x202,
+            rsp: USER_STACK_TOP as u64,
+            ss: USER_DATA as u64,
+            ..Self::default()
+        }
+    }
+}
+
+pub fn run_slice(context: &mut Context, volume: &Storage, ticks: u64) -> usize {
+    let handles = user_files::attach(volume);
+    unsafe {
+        OUTPUT_LEN = 0;
+    }
+    DEADLINE.store(
+        crate::machine::ticks().saturating_add(ticks),
+        Ordering::Release,
+    );
+    let context = core::ptr::from_mut(context);
+    PREEMPT_CONTEXT.store(context, Ordering::Release);
+    let result = unsafe { resume(context) };
+    PREEMPT_CONTEXT.store(null_mut(), Ordering::Release);
+    drop(handles);
+    result
+}
+
+#[unsafe(naked)]
+unsafe extern "efiapi" fn resume(_context: *mut Context) -> usize {
+    naked_asm!(
+        "push rbx", "push rbp", "push rsi", "push rdi", "push r12", "push r13", "push r14", "push r15",
+        "pushfq", "cli", "mov [rip + {saved}], rsp", "mov rax, rcx",
+        "push qword ptr [rax+{ss}]", "push qword ptr [rax+{rsp}]", "push qword ptr [rax+{flags}]",
+        "push qword ptr [rax+{cs}]", "push qword ptr [rax+{rip}]",
+        "mov r15, [rax+{r15}]", "mov r14, [rax+{r14}]", "mov r13, [rax+{r13}]", "mov r12, [rax+{r12}]",
+        "mov r11, [rax+{r11}]", "mov r10, [rax+{r10}]", "mov r9, [rax+{r9}]", "mov r8, [rax+{r8}]",
+        "mov rdi, [rax+{rdi}]", "mov rsi, [rax+{rsi}]", "mov rbp, [rax+{rbp}]", "mov rbx, [rax+{rbx}]",
+        "mov rdx, [rax+{rdx}]", "mov rcx, [rax+{rcx}]", "mov rax, [rax+{rax}]", "iretq",
+        saved = sym SAVED_KERNEL_STACK,
+        ss = const core::mem::offset_of!(Context, ss), rsp = const core::mem::offset_of!(Context, rsp),
+        flags = const core::mem::offset_of!(Context, rflags), cs = const core::mem::offset_of!(Context, cs),
+        rip = const core::mem::offset_of!(Context, rip), r15 = const core::mem::offset_of!(Context, r15),
+        r14 = const core::mem::offset_of!(Context, r14), r13 = const core::mem::offset_of!(Context, r13),
+        r12 = const core::mem::offset_of!(Context, r12), r11 = const core::mem::offset_of!(Context, r11),
+        r10 = const core::mem::offset_of!(Context, r10), r9 = const core::mem::offset_of!(Context, r9),
+        r8 = const core::mem::offset_of!(Context, r8), rdi = const core::mem::offset_of!(Context, rdi),
+        rsi = const core::mem::offset_of!(Context, rsi), rbp = const core::mem::offset_of!(Context, rbp),
+        rbx = const core::mem::offset_of!(Context, rbx), rdx = const core::mem::offset_of!(Context, rdx),
+        rcx = const core::mem::offset_of!(Context, rcx), rax = const core::mem::offset_of!(Context, rax),
+    );
+}
+
+#[unsafe(naked)]
+pub(crate) extern "efiapi" fn preempt() {
+    // Push in reverse Context field order. The CPU already saved RIP through SS.
+    naked_asm!(
+        "push rax", "push rcx", "push rdx", "push rbx", "push rbp", "push rsi", "push rdi",
+        "push r8", "push r9", "push r10", "push r11", "push r12", "push r13", "push r14", "push r15",
+        "cld", "mov rsi, rsp", "mov rdi, [rip + {target}]", "mov ecx, {words}", "rep movsq",
+        "mov eax, {status}", "jmp {finish}", target = sym PREEMPT_CONTEXT,
+        words = const size_of::<Context>() / size_of::<u64>(), status = const PREEMPTED, finish = sym finish,
+    );
 }
 
 pub fn run(program: Program<'_>, volume: &Storage) -> Outcome {
@@ -325,6 +436,7 @@ extern "efiapi" fn syscall(first: usize, second: usize, third: usize, number: us
         3 => user_files::open(first, second),
         4 => user_files::read(first, second, third),
         5 => user_files::close(first),
+        6 => crate::machine::ticks() as usize,
         _ => usize::MAX,
     }
 }

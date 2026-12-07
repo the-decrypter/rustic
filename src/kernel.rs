@@ -9,6 +9,7 @@ use crate::irq_input;
 use crate::machine::{self, Event, Input, Key};
 use crate::memory::FramePool;
 use crate::paging;
+use crate::user;
 use crate::windows::App;
 
 const STACK_LEN: usize = 256 * 1024;
@@ -29,18 +30,29 @@ pub fn enter(info: BootInfo) -> ! {
 
 extern "efiapi" fn run(info: *const BootInfo) -> ! {
     let info = unsafe { info.read() };
+    user::install_segments();
     machine::install_idt();
     machine::log(format_args!(
         "rustic kernel: entered after exit boot services\n"
     ));
     let stack = unsafe { addr_of_mut!(KERNEL_STACK.0) } as usize;
-    match paging::activate(info, stack..stack + STACK_LEN, run as *const () as usize) {
-        Ok(()) => machine::log(format_args!(
-            "rustic kernel: kernel-owned page tables active\n"
-        )),
-        Err(reason) => machine::log(format_args!(
-            "rustic kernel: using firmware page tables: {reason}\n"
-        )),
+    let user_ready =
+        match paging::activate(info, stack..stack + STACK_LEN, run as *const () as usize) {
+            Ok(ready) => {
+                machine::log(format_args!(
+                    "rustic kernel: kernel-owned page tables active\n"
+                ));
+                ready
+            }
+            Err(reason) => {
+                machine::log(format_args!(
+                    "rustic kernel: using firmware page tables: {reason}\n"
+                ));
+                false
+            }
+        };
+    if user_ready {
+        machine::log(format_args!("rustic kernel: user mode ready\n"));
     }
     machine::log(format_args!(
         "rustic kernel: {} memory descriptors, {} conventional pages\n",
@@ -85,7 +97,7 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
         "polling active"
     };
     machine::log(format_args!("graphite: ps/2 {input_mode}\n"));
-    let mut shell = Shell::new(info, frames, timer_online);
+    let mut shell = Shell::new(info, frames, timer_online, user_ready);
     if let Some(desktop) = &desktop {
         desktop.fit_files(&mut files);
         desktop.render(desktop.full(), &files, &shell.history, shell.line());
@@ -152,10 +164,11 @@ struct Shell {
     info: BootInfo,
     frames: FramePool,
     timer_online: bool,
+    user_ready: bool,
 }
 
 impl Shell {
-    fn new(info: BootInfo, frames: FramePool, timer_online: bool) -> Self {
+    fn new(info: BootInfo, frames: FramePool, timer_online: bool, user_ready: bool) -> Self {
         let mut shell = Self {
             history: [[0; LINE_LEN]; HISTORY_LEN],
             input: [0; LINE_LEN - 2],
@@ -163,6 +176,7 @@ impl Shell {
             info,
             frames,
             timer_online,
+            user_ready,
         };
         shell.record(format_args!("rustic first light"));
         shell.record(format_args!("type help for commands"));
@@ -205,6 +219,7 @@ impl Shell {
                     "" => {}
                     "help" => {
                         self.record(format_args!("help about memory uptime input clear"));
+                        self.record(format_args!("run  guard"));
                         self.record(format_args!("f1 terminal  f2 files"));
                     }
                     "about" => self.record(format_args!(
@@ -232,6 +247,15 @@ impl Shell {
                         self.record(format_args!("timer ticks {ticks}"));
                     }
                     "uptime" => self.record(format_args!("interrupt timer unavailable")),
+                    "run" | "guard" if self.user_ready => {
+                        let status = user::run(input.trim() == "guard");
+                        if status & !0xff == user::PAGE_FAULT && status & 7 == 5 {
+                            self.record(format_args!("kernel memory denied to user mode"));
+                        } else {
+                            self.record(format_args!("user exit code {status}"));
+                        }
+                    }
+                    "run" | "guard" => self.record(format_args!("user mode unavailable")),
                     _ => self.record(format_args!("unknown command")),
                 }
                 machine::log(format_args!("> "));

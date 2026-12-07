@@ -48,6 +48,7 @@ def png_size(data):
 def boot(vm, persistent=True):
     vm.serial.expect("rustic kernel: entered after exit boot services")
     vm.serial.expect("rustic kernel: kernel-owned page tables active")
+    vm.serial.expect("rustic kernel: user mode ready")
     vm.serial.expect("frame pool self-check passed, 64 free frames")
     vm.serial.expect("graphite: ps/2 pointer ready")
     vm.serial.expect("graphite: framebuffer")
@@ -110,6 +111,12 @@ def verify_creation(vm, output, persistent=True):
     vm.key("ret")
     vm.serial.expect("help about memory uptime input clear")
     verify_timer(vm)
+    for command, expected in (("run", "user exit code 91"),
+                              ("guard", "kernel memory denied to user mode"),
+                              ("run", "user exit code 91")):
+        vm.type_text(command)
+        vm.key("ret")
+        vm.serial.expect(expected)
     vm.screenshot(output / "graphite-windows.png")
 
     vm.key("f3")

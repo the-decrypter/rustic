@@ -12,6 +12,7 @@ mod machine;
 mod memory;
 mod paging;
 mod storage;
+mod user;
 mod windows;
 
 use core::ffi::c_void;

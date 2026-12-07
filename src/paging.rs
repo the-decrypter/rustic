@@ -13,11 +13,18 @@ const LIMIT: usize = 4 * GIB;
 const SMALL_TABLES: usize = 96;
 const PRESENT: u64 = 1;
 const WRITABLE: u64 = 1 << 1;
+const USER: u64 = 1 << 2;
+const NO_EXECUTE: u64 = 1 << 63;
 const UNCACHED: u64 = (1 << 3) | (1 << 4);
 const LARGE_PAGE: u64 = 1 << 7;
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 const PGE: usize = 1 << 7;
 const LA57: usize = 1 << 12;
+const EFER: u32 = 0xc000_0080;
+const EFER_NXE: u32 = 1 << 11;
+const USER_PML4_SLOT: usize = 2;
+pub const USER_CODE: usize = USER_PML4_SLOT << 39;
+pub const USER_STACK_TOP: usize = USER_CODE + 4 * PAGE_BYTES;
 
 #[repr(C, align(4096))]
 struct Table([u64; ROWS]);
@@ -32,6 +39,11 @@ struct Tables {
     pdpt: Table,
     directories: [Table; 4],
     small: [Table; SMALL_TABLES],
+    user_pdpt: Table,
+    user_directory: Table,
+    user_pages: Table,
+    user_code: Table,
+    user_stack: Table,
 }
 
 static mut TABLES: Tables = Tables {
@@ -39,7 +51,48 @@ static mut TABLES: Tables = Tables {
     pdpt: Table::EMPTY,
     directories: [const { Table::EMPTY }; 4],
     small: [const { Table::EMPTY }; SMALL_TABLES],
+    user_pdpt: Table::EMPTY,
+    user_directory: Table::EMPTY,
+    user_pages: Table::EMPTY,
+    user_code: Table::EMPTY,
+    user_stack: Table::EMPTY,
 };
+
+fn try_enable_nx() -> bool {
+    let maximum = core::arch::x86_64::__cpuid(0x8000_0000).eax;
+    if maximum < 0x8000_0001 || core::arch::x86_64::__cpuid(0x8000_0001).edx & (1 << 20) == 0 {
+        return false;
+    }
+    let (mut low, high): (u32, u32);
+    unsafe {
+        asm!("rdmsr", in("ecx") EFER, out("eax") low, out("edx") high, options(nostack, nomem));
+        low |= EFER_NXE;
+        asm!("wrmsr", in("ecx") EFER, in("eax") low, in("edx") high, options(nostack, nomem));
+    }
+    true
+}
+
+fn map_user_program(tables: &mut Tables) -> bool {
+    let image = crate::user::image();
+    if image.is_empty() || image.len() > PAGE_BYTES || !try_enable_nx() {
+        return false;
+    }
+    let parent = PRESENT | WRITABLE | USER;
+    tables.root.0[USER_PML4_SLOT] = addr_of_mut!(tables.user_pdpt) as u64 | parent;
+    tables.user_pdpt.0[0] = addr_of_mut!(tables.user_directory) as u64 | parent;
+    tables.user_directory.0[0] = addr_of_mut!(tables.user_pages) as u64 | parent;
+    let code = addr_of_mut!(tables.user_code).cast::<u8>();
+    unsafe { core::ptr::copy_nonoverlapping(image.as_ptr(), code, image.len()) };
+    tables.user_pages.0[0] = code as u64 | PRESENT | USER;
+    tables.user_pages.0[3] =
+        addr_of_mut!(tables.user_stack) as u64 | PRESENT | USER | WRITABLE | NO_EXECUTE;
+    true
+}
+
+pub fn reset_user_stack() {
+    let stack = unsafe { addr_of_mut!(TABLES.user_stack).cast::<u8>() };
+    unsafe { core::ptr::write_bytes(stack, 0, PAGE_BYTES) };
+}
 
 struct Map<'a> {
     tables: &'a mut Tables,
@@ -122,7 +175,7 @@ struct DescriptorRegister {
 
 /// Switch once during boot, with hardware interrupts disabled and before using
 /// the allocator. Keep the required boot and device mappings identity-mapped.
-pub fn activate(info: BootInfo, stack: Range<usize>, entry: usize) -> Result<(), &'static str> {
+pub fn activate(info: BootInfo, stack: Range<usize>, entry: usize) -> Result<bool, &'static str> {
     let cr4: usize;
     unsafe { asm!("mov {}, cr4", out(reg) cr4, options(nostack, nomem, preserves_flags)) };
     if cr4 & LA57 != 0 {
@@ -226,6 +279,7 @@ pub fn activate(info: BootInfo, stack: Range<usize>, entry: usize) -> Result<(),
         }
     }
 
+    let user_ready = map_user_program(map.tables);
     let root = base as usize;
     // Changing CR4.PGE flushes global firmware entries before the new CR3 takes over.
     let no_global = cr4 & !PGE;
@@ -236,5 +290,5 @@ pub fn activate(info: BootInfo, stack: Range<usize>, entry: usize) -> Result<(),
              actual = lateout(reg) actual, options(nostack, preserves_flags));
     }
     assert_eq!(actual & (ADDRESS as usize), root);
-    Ok(())
+    Ok(user_ready)
 }

@@ -105,6 +105,9 @@ pub fn install_idt() {
     let table = addr_of_mut!(IDT).cast::<Gate>();
     for index in 0..256 {
         let entry = match index {
+            13 => crate::user::protection_fault_entry as *const (),
+            14 => crate::user::page_fault_entry as *const (),
+            0x80 => crate::user::syscall_entry as *const (),
             PIC1_VECTOR => timer_entry as *const (),
             0x21 => keyboard_entry as *const (),
             0x2c => pointer_entry as *const (),
@@ -115,7 +118,7 @@ pub fn install_idt() {
         let gate = Gate {
             offset_low: entry as u16,
             selector,
-            flags: 0x8e00,
+            flags: if index == 0x80 { 0xee00 } else { 0x8e00 },
             offset_middle: (entry >> 16) as u16,
             offset_high: (entry >> 32) as u32,
             reserved: 0,
@@ -258,7 +261,7 @@ pub fn idle(timer_online: bool, input_irq: bool) {
 }
 
 #[unsafe(naked)]
-extern "efiapi" fn exception_entry() -> ! {
+pub(crate) extern "efiapi" fn exception_entry() -> ! {
     naked_asm!("cld", "and rsp, -16", "sub rsp, 32", "call {}", "ud2", sym fatal_exception);
 }
 

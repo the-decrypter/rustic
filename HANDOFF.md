@@ -1,6 +1,6 @@
 # Rustic Graphite handoff
 
-Graphite v0.7.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, and an interrupt-driven keyboard and mouse path.
+Graphite v0.8.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, an interrupt-driven keyboard and mouse path, and a built-in user-mode program.
 
 ## Implementation
 
@@ -11,6 +11,7 @@ Graphite v0.7.0 boots Rustic’s original x86-64 kernel after UEFI handoff and o
 | Serial, PS/2 input interrupts and byte queue, IDT, legacy IRQ timer | `src/machine.rs`, `src/irq_input.rs` |
 | Frame pool | `src/memory.rs` |
 | Kernel-built x86-64 bootstrap page tables | `src/paging.rs` |
+| User-mode entry, segmentation, privilege stack, and exit gate | `src/user.rs` |
 | Window focus, stacking, movement, resize, maximize and visibility | `src/windows.rs` |
 | Software repaint, app shelf, title bars, pointer, and app drawing | `src/graphite.rs`, `src/framebuffer.rs` |
 | Folder navigation, file operations, text editing | `src/files.rs` |
@@ -20,7 +21,9 @@ Graphite v0.7.0 boots Rustic’s original x86-64 kernel after UEFI handoff and o
 
 Graphite hosts Files, Editor, and Terminal in the kernel’s single input loop. The device interrupt handlers read PS/2 bytes into a bounded queue. The foreground loop decodes them and updates the desktop. The window manager tracks z-order and damages only the affected areas for pointer movement and window transforms. It routes keys to the focused window. The shell also accepts serial input.
 
-The bootstrap page tables identity-map low memory needed by the kernel and framebuffer. The kernel builds them from the UEFI map, explicitly covers the active descriptor tables, leaves page zero unmapped, and verifies that CR3 points at the new tables. This is a supervisor-only bootstrap map. The kernel retains firmware paging if required memory lies outside its supported low-memory range or if the firmware uses five-level paging. [Intel system programming manuals](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
+The bootstrap page tables identity-map the low supervisor memory needed by the kernel and framebuffer. The kernel builds them from the UEFI map, leaves page zero unmapped, and verifies that CR3 points at the new tables. A separate high virtual range gives the built-in program read-only code, one writable non-executable stack page, and an unmapped guard page. The kernel retains firmware paging if required memory lies outside its supported low-memory range or if the firmware uses five-level paging. [Intel system programming manuals](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
+
+The kernel installs its own GDT and task state segment. A synchronous Terminal command uses `iretq` to enter privilege level 3. Interrupts switch to a separate kernel stack. The exit gate and user page-fault path restore the original kernel context. The program image is compiled into the kernel, and only one user-mode invocation runs at a time.
 
 The VDI or raw data image is dedicated to Rustic. The IDE driver checks sector zero for the Rustic marker before issuing writes. The volume alternates between two checksummed snapshots and flushes data before publishing the new snapshot header. If the newest snapshot has damaged data, the prior valid one is used. If both fail validation, the disk is left intact and Files uses session storage. The snapshot format is specific to this development build.
 
@@ -32,8 +35,10 @@ The automated smoke tests exercise UEFI handoff, a switch to kernel-owned paging
 
 The [README](README.md) has the build and test commands. The smoke runs write serial logs and PNGs under their output directories.
 
+Both VM suites launch the user-mode program and check exit code 91, verify a user-mode page fault when a built-in probe reads mapped supervisor memory, and launch the program again after the fault returns control to Terminal.
+
 The Windows gate also tests booting from a GPT disk without a DVD when given a boot image. The QEMU check reopens a file from the separate Rustic data disk. The VirtualBox check converts the raw boot image to a VDI, boots it, and opens a folder in Files with a separate data VDI attached. The boot image has primary and backup GPT tables and a FAT32 EFI system partition. [UEFI media access specification](https://uefi.org/specs/UEFI/2.11/13_Protocols_Media_Access.html)
 
 ## Scope
 
-This is a VM development build with three built-in windows, a limited text editor, and a small custom volume. It runs on one core and uses a fatal common exception handler. The 8259 PIC routes the 100 Hz PIT and PS/2 interrupts. When the legacy IRQ setup is unavailable, the kernel falls back to polling. Guest Additions, Windows host files and shared folders, general-purpose filesystems, user processes, an installer, Secure Boot signing, and physical hardware verification are pending. Licensing selection is pending.
+This is a VM development build with three built-in windows, a limited text editor, and a small custom volume. It runs on one core. The 8259 PIC routes the 100 Hz PIT and PS/2 interrupts. When the legacy IRQ setup is unavailable, the kernel falls back to polling. Guest Additions, Windows host files and shared folders, general-purpose filesystems, scheduling and external executable loading, an installer, Secure Boot signing, and physical hardware verification are pending. Licensing selection is pending.

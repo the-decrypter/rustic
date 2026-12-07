@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Ovmf,
     [string]$Qemu = 'qemu-system-x86_64.exe',
     [string]$VBoxManage = (Join-Path $env:ProgramFiles 'Oracle\VirtualBox\VBoxManage.exe'),
+    [string]$BootDisk,
     [string]$OutputDirectory
 )
 
@@ -21,41 +22,55 @@ $output = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $output) { throw 'Choose a new output directory for the test.' }
 New-Item -Type Directory -Path $output | Out-Null
 $isoHash = (Get-FileHash -LiteralPath $isoPath -Algorithm SHA256).Hash.ToLowerInvariant()
+$bootPath = if ($BootDisk) { (Resolve-Path -LiteralPath $BootDisk).Path }
+$diskHash = if ($bootPath) { (Get-FileHash -LiteralPath $bootPath -Algorithm SHA256).Hash.ToLowerInvariant() }
 $qemuVersion = & $python.Source -c 'import subprocess, sys; print(subprocess.check_output([sys.argv[1], ''--version''], text=True).splitlines()[0])' $qemuPath
 if ($LASTEXITCODE -ne 0) { throw 'QEMU version check failed.' }
 $vboxVersion = & $vboxPath --version
 if ($LASTEXITCODE -ne 0) { throw 'VirtualBox version check failed.' }
 
-& $python.Source (Join-Path $PSScriptRoot 'smoke.py') --qemu $qemuPath --ovmf $ovmfPath `
-    --iso $isoPath --output (Join-Path $output 'qemu')
+$qemuArgs = @('--qemu', $qemuPath, '--ovmf', $ovmfPath, '--iso', $isoPath, '--output', (Join-Path $output 'qemu'))
+if ($bootPath) { $qemuArgs += @('--boot-disk', $bootPath) }
+& $python.Source (Join-Path $PSScriptRoot 'smoke.py') @qemuArgs
 if ($LASTEXITCODE -ne 0) { throw 'The QEMU smoke suite failed.' }
 
-$vmName = "Rustic smoke $run"
-$vmRoot = Join-Path $output 'vms'
-$vmFolder = Join-Path $vmRoot $vmName
-$created = $false
-try {
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'virtualbox.ps1') `
-        -Iso $isoPath -Name $vmName -BaseFolder $vmRoot -VBoxManage $vboxPath
-    if ($LASTEXITCODE -ne 0) { throw "Setup failed for $vmName." }
-    $created = $true
-    & $python.Source (Join-Path $PSScriptRoot 'vbox_smoke.py') --vbox $vboxPath --vm $vmName `
-        --data-vdi (Join-Path $vmFolder 'rustic-data.vdi') --output (Join-Path $output 'virtualbox')
-    if ($LASTEXITCODE -ne 0) { throw 'The VirtualBox smoke suite failed.' }
-} finally {
-    if ($created) {
-        $state = & $vboxPath showvminfo $vmName --machinereadable
-        if ($LASTEXITCODE -eq 0 -and $state -contains 'VMState="poweroff"') {
-            & $vboxPath unregistervm $vmName
-            if ($LASTEXITCODE -ne 0) { Write-Warning "Could not unregister $vmName." }
-        } else { Write-Warning "Check the state of test VM $vmName before removing it." }
+function Invoke-VirtualBoxCheck($Mode, $Media) {
+    $vmName = "Rustic smoke $run $Mode"
+    $vmRoot = Join-Path $output 'vms'
+    $vmFolder = Join-Path $vmRoot $vmName
+    $created = $false
+    try {
+        $mediaArgs = if ($Mode -eq 'iso') { @('-Iso', $Media) } else { @('-BootDisk', $Media) }
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'virtualbox.ps1') `
+            @mediaArgs -Name $vmName -BaseFolder $vmRoot -VBoxManage $vboxPath
+        if ($LASTEXITCODE -ne 0) { throw "Setup failed for $vmName." }
+        $created = $true
+        [string[]]$testArgs = if ($Mode -eq 'iso') { @('--data-vdi', (Join-Path $vmFolder 'rustic-data.vdi')) } else { @('--boot-only') }
+        $logFolder = if ($Mode -eq 'iso') { 'virtualbox' } else { 'virtualbox-disk' }
+        & $python.Source (Join-Path $PSScriptRoot 'vbox_smoke.py') --vbox $vboxPath --vm $vmName `
+            @testArgs --output (Join-Path $output $logFolder)
+        if ($LASTEXITCODE -ne 0) { throw "The VirtualBox $Mode check failed." }
+    } finally {
+        if ($created) {
+            $state = & $vboxPath showvminfo $vmName --machinereadable
+            if ($LASTEXITCODE -eq 0 -and $state -contains 'VMState="poweroff"') {
+                & $vboxPath unregistervm $vmName
+                if ($LASTEXITCODE -ne 0) { Write-Warning "Could not unregister $vmName." }
+            } else { Write-Warning "Check the state of test VM $vmName before removing it." }
+        }
     }
 }
 
+Invoke-VirtualBoxCheck iso $isoPath
+if ($bootPath) { Invoke-VirtualBoxCheck disk $bootPath }
+
 $finalHash = (Get-FileHash -LiteralPath $isoPath -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($finalHash -ne $isoHash) { throw 'The ISO changed while tests were running.' }
+if ($bootPath -and (Get-FileHash -LiteralPath $bootPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $diskHash) {
+    throw 'The raw boot disk changed while tests were running.'
+}
 $evidence = Join-Path $output 'passed.json'
 [ordered]@{ iso = $isoPath; sha256 = $isoHash; qemu = $qemuVersion; virtualbox = $vboxVersion;
-    checks = @('qemu', 'virtualbox'); completed_utc = [DateTime]::UtcNow.ToString('o') } |
+    boot_disk_sha256 = $diskHash; checks = @('qemu', 'virtualbox'); completed_utc = [DateTime]::UtcNow.ToString('o') } |
     ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath $evidence
 Write-Output "Both Windows VM suites passed. Evidence: $evidence"

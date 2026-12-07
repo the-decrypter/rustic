@@ -1,6 +1,6 @@
 # Rustic Graphite handoff
 
-Graphite v0.5.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has a legacy interrupt timer, its own initial page tables, and an idle loop that halts the CPU between polling passes when a timer is available.
+Graphite v0.6.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has a legacy interrupt timer, its own initial page tables, and an idle loop that halts the CPU between polling passes when a timer is available.
 
 ## Implementation
 
@@ -16,6 +16,7 @@ Graphite v0.5.0 boots Rustic’s original x86-64 kernel after UEFI handoff and o
 | Folder navigation, file operations, text editing | `src/files.rs` |
 | Volume, snapshot format, and IDE PIO transport | `src/storage.rs`, `src/disk.rs` |
 | Windows VM setup and independent test harnesses | `tools/` |
+| GPT boot image and FAT32 EFI partition | `tools/make_boot_disk.py` |
 
 Graphite hosts Files, Editor, and Terminal in the kernel’s single input loop. The window manager tracks z-order and damages only the affected areas for pointer movement and window transforms. It routes keys to the focused window. The shell also accepts serial input.
 
@@ -30,6 +31,8 @@ The ISO was built on Windows with Rust 1.100.1 using `tools/build-windows.ps1`. 
 The automated smoke tests exercise UEFI handoff, a switch to kernel-owned paging, boot memory and the frame pool, Files navigation, file and folder creation, rename, delete confirmation, case-preserving text editing, and exact persisted contents across cold boots. They verify file copies, file moves, recursive folder copies, name collision protection, and rejection of a move into the source folder. They also test keyboard focus, window close, maximize, restore and minimize, pointer drag and resize, framebuffer captures, and a timer that advances across an idle interval. The QEMU test additionally exercises recovery from a corrupted newest snapshot, boot without a data disk, and the fatal NMI path.
 
 The [README](README.md) has the build and test commands. The smoke runs write serial logs and PNGs under their output directories.
+
+The Windows gate also tests booting from a GPT disk without a DVD when given a boot image. The QEMU check reopens a file from the separate Rustic data disk. The VirtualBox check converts the raw boot image to a VDI, boots it, and opens a folder in Files with a separate data VDI attached. The boot image has primary and backup GPT tables and a FAT32 EFI system partition. [UEFI media access specification](https://uefi.org/specs/UEFI/2.11/13_Protocols_Media_Access.html)
 
 ## Scope
 

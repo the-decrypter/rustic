@@ -1,5 +1,7 @@
+[CmdletBinding(DefaultParameterSetName = 'Iso')]
 param(
-    [Parameter(Mandatory = $true)][string]$Iso,
+    [Parameter(Mandatory = $true, ParameterSetName = 'Iso')][string]$Iso,
+    [Parameter(Mandatory = $true, ParameterSetName = 'Disk')][string]$BootDisk,
     [string]$Name = 'Rustic Graphite',
     [string]$BaseFolder,
     [string]$VBoxManage,
@@ -8,8 +10,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$isoPath = (Resolve-Path -LiteralPath $Iso).Path
-if (!$BaseFolder) { $BaseFolder = Join-Path (Split-Path -Parent $isoPath) 'Rustic VMs' }
+$bootPath = if ($Iso) { (Resolve-Path -LiteralPath $Iso).Path } else { (Resolve-Path -LiteralPath $BootDisk).Path }
+$bootOrder = if ($Iso) { 'dvd' } else { 'disk' }
+if (!$BaseFolder) { $BaseFolder = Join-Path (Split-Path -Parent $bootPath) 'Rustic VMs' }
 $BaseFolder = [IO.Path]::GetFullPath($BaseFolder)
 if (!$VBoxManage) {
     $command = Get-Command VBoxManage.exe -ErrorAction SilentlyContinue
@@ -38,9 +41,15 @@ Invoke-VBox createvm --name $Name --ostype Other_64 --basefolder $BaseFolder --r
 $serial = Join-Path $vmFolder 'serial.log'
 Invoke-VBox modifyvm $Name --firmware efi64 --memory 256 --cpus 1 `
     --graphicscontroller vboxsvga --accelerate-3d off --vram 32 --mouse ps2 --keyboard ps2 `
-    --nic1 none --boot1 dvd --boot2 none --uart1 0x3f8 4 --uart-mode1 file $serial
+    --nic1 none --boot1 $bootOrder --boot2 none --uart1 0x3f8 4 --uart-mode1 file $serial
 Invoke-VBox storagectl $Name --name IDE --add ide --controller PIIX4
-Invoke-VBox storageattach $Name --storagectl IDE --port 1 --device 0 --type dvddrive --medium $isoPath
+if ($Iso) {
+    Invoke-VBox storageattach $Name --storagectl IDE --port 1 --device 0 --type dvddrive --medium $bootPath
+} else {
+    $bootVdi = Join-Path $vmFolder 'rustic-boot.vdi'
+    Invoke-VBox convertfromraw $bootPath $bootVdi --format VDI
+    Invoke-VBox storageattach $Name --storagectl IDE --port 1 --device 0 --type hdd --medium $bootVdi
+}
 
 if (!$SessionOnly) {
     $raw = Join-Path $vmFolder 'rustic-data.raw'

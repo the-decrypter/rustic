@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import time
 
-from graphite_checks import Serial, verify_creation, verify_pointer, verify_reopen, verify_snapshot
+from graphite_checks import Serial, boot, verify_creation, verify_pointer, verify_reopen, verify_snapshot
 
 
 KEYS = {char: (code,) for row, first in (("qwertyuiop", 0x10), ("asdfghjkl", 0x1e), ("zxcvbnm", 0x2c))
@@ -77,12 +77,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vbox", default="VBoxManage")
     parser.add_argument("--vm", required=True)
-    parser.add_argument("--data-vdi", type=Path, required=True)
+    checks = parser.add_mutually_exclusive_group(required=True)
+    checks.add_argument("--data-vdi", type=Path)
+    checks.add_argument("--boot-only", action="store_true")
     parser.add_argument("--output", type=Path, default=Path("build/vbox-smoke"))
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     vm = Guest(args)
+    if args.boot_only:
+        with vm.running(output / "serial.log"):
+            boot(vm)
+            vm.key("ret")
+            vm.serial.expect("files: opened folder documents")
+            vm.screenshot(output / "graphite-boot-disk.png")
+        print("Passed VirtualBox GPT hard-disk boot with the separate Rustic data disk")
+        return
     with vm.running(output / "serial-first.log"):
         width, height = verify_creation(vm, output)
         verify_pointer(vm, width, height, output)

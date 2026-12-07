@@ -5,9 +5,6 @@ from io import BytesIO
 from pathlib import Path
 from struct import pack_into
 
-import pycdlib
-
-
 SECTOR = 512
 SECTORS = 32768
 FAT_SECTORS = 128
@@ -20,7 +17,7 @@ def directory_entry(name, attributes, cluster, size=0):
     entry = bytearray(32)
     entry[:11] = name
     entry[11] = attributes
-    pack_into("<HHHHHHHI", entry, 14, 0, 0x21, 0x21, 0, 0, 0x21, cluster, size)
+    pack_into("<HHHHHHHI", entry, 14, 0, 0x21, 0x21, cluster >> 16, 0, 0x21, cluster & 0xFFFF, size)
     return entry
 
 
@@ -60,6 +57,8 @@ def fat_image(binary):
 
 
 def main():
+    import pycdlib
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("output", type=Path)

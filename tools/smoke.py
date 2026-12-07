@@ -94,7 +94,7 @@ def await_monitor(listener, process, log_path):
 
 
 @contextmanager
-def running(args, output, disk=None):
+def running(args, output, disk=None, boot_disk=None):
     output.mkdir(parents=True, exist_ok=True)
     serial = output / "serial.log"
     serial.unlink(missing_ok=True)
@@ -106,10 +106,13 @@ def running(args, output, disk=None):
         listener.settimeout(0.25)
         port = listener.getsockname()[1]
         command = [args.qemu, "-machine", "pc,accel=tcg", "-smp", "1", "-m", "256M",
-                   "-bios", str(args.ovmf.resolve()), "-cdrom", str(args.iso.resolve()),
-                   "-boot", "d", "-serial", f"file:{serial}", "-monitor", "none",
+                   "-bios", str(args.ovmf.resolve()), "-serial", f"file:{serial}", "-monitor", "none",
                    "-display", "none", "-nic", "none", "-no-reboot",
                    "-qmp", f"tcp:127.0.0.1:{port}"]
+        if boot_disk is None:
+            command.extend(["-cdrom", str(args.iso.resolve()), "-boot", "d"])
+        else:
+            command.extend(["-drive", f"file={boot_disk},format=raw,if=ide,index=2,snapshot=on", "-boot", "c"])
         if disk is not None:
             command.extend(["-drive", f"file={disk},format=raw,if=ide,index=0"])
         process = subprocess.Popen(command, stdout=log, stderr=log)
@@ -133,6 +136,7 @@ def main():
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--ovmf", type=Path, required=True)
     parser.add_argument("--iso", type=Path, required=True)
+    parser.add_argument("--boot-disk", type=Path)
     parser.add_argument("--output", type=Path, default=Path("build/smoke"))
     args = parser.parse_args()
     output = args.output.resolve()
@@ -163,6 +167,10 @@ def main():
         boot(vm, persistent=False)
         vm.key("ret")
         vm.serial.expect("files: opened folder documents")
+    if args.boot_disk:
+        with running(args, output / "hard-disk-boot", disk, args.boot_disk.resolve()) as vm:
+            verify_reopen(vm, output / "hard-disk-boot")
+        print("Passed QEMU GPT hard-disk boot with the separate Rustic data disk")
     print("Passed QEMU boot, Files and editor, disk persistence and recovery, window controls, drag, resize, and session-only boot")
 
 

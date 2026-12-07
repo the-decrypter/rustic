@@ -1,4 +1,4 @@
-param([string]$Output, [string]$BuildDirectory)
+param([string]$Output, [string]$BuildDirectory, [string]$BootDisk)
 
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
@@ -28,6 +28,10 @@ if (!(Test-Path -LiteralPath $packagerPython)) {
     Invoke-Tool $python.Source @('-m', 'venv', $venv)
 }
 Invoke-Tool $packagerPython @('-m', 'pip', 'install', '-r', (Join-Path $PSScriptRoot 'requirements.txt'))
-Invoke-Tool $packagerPython @((Join-Path $PSScriptRoot 'make_iso.py'),
-    (Join-Path $rustBuild "$target\release\rustic-boot.efi"), $Output)
+$bootExecutable = Join-Path $rustBuild "$target\release\rustic-boot.efi"
+Invoke-Tool $packagerPython @((Join-Path $PSScriptRoot 'make_iso.py'), $bootExecutable, $Output)
 Get-Item -LiteralPath $Output | Select-Object -ExpandProperty FullName
+if ($BootDisk) {
+    Invoke-Tool $packagerPython @((Join-Path $PSScriptRoot 'make_boot_disk.py'), $bootExecutable, [IO.Path]::GetFullPath($BootDisk))
+    Get-Item -LiteralPath $BootDisk | Select-Object -ExpandProperty FullName
+}

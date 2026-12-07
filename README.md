@@ -4,15 +4,21 @@ Rustic is an independent x86-64 UEFI operating system project. Graphite runs a n
 
 ## Run on Windows with Oracle VirtualBox
 
-Download the ISO and `setup-rustic-virtualbox.ps1` from the [Graphite v0.5.0 release](https://github.com/the-decrypter/rustic/releases/tag/v0.5.0). Save them in the same folder and run this command from PowerShell on a Windows PC with VirtualBox installed. Omit `-Start` to configure the VM without opening it.
+Download the ISO and `setup-rustic-virtualbox.ps1` from the [Graphite v0.6.0 release](https://github.com/the-decrypter/rustic/releases/tag/v0.6.0). Save them in the same folder and run this command from PowerShell on a Windows PC with VirtualBox installed. Omit `-Start` to configure the VM without opening it.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-rustic-virtualbox.ps1 -Iso .\rustic-graphite-v0.5.0-x86_64.iso -Start
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-rustic-virtualbox.ps1 -Iso .\rustic-graphite-v0.6.0-x86_64.iso -Start
 ```
 
 The script creates `Rustic Graphite` with 256 MiB RAM, 64-bit EFI, VBoxSVGA, a PS/2 keyboard and mouse, and an IDE controller. It attaches the ISO as the secondary master DVD and creates a small Rustic VDI on the primary master port. The VDI keeps saved files across boots. Use `-SessionOnly` to boot without it or `-Name` to create another VM alongside an existing one. [Oracle VirtualBox VM configuration](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/working-with-vms.html)
 
 For manual setup, create an `Other/Unknown (64-bit)` VM with EFI enabled, VBoxSVGA graphics, a PS/2 pointing device, and the ISO attached as a virtual DVD. Put the DVD first in the boot order. The ISO alone runs with session storage. Use the script if you want a preformatted persistent disk.
+
+To boot from a virtual hard disk, extract the release’s boot image archive next to the setup script. The script converts the raw GPT image to a boot VDI and attaches it separately from the writable Rustic data VDI. No virtual DVD is needed.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-rustic-virtualbox.ps1 -BootDisk .\rustic-graphite-v0.6.0-boot.img -Name 'Rustic Disk Boot' -Start
+```
 
 ## Use Graphite
 
@@ -39,6 +45,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\build-windows.ps
 ```
 
 The default ISO path is `build\rustic-graphite-x86_64.iso`. The equivalent manual commands work on other Rust development hosts too.
+Add `-BootDisk .\build\rustic-boot.img` to build a GPT disk from the same EFI executable. Choose a new file for the raw image.
 
 ```sh
 rustup target add x86_64-unknown-uefi
@@ -49,7 +56,7 @@ python tools/make_iso.py target/x86_64-unknown-uefi/release/rustic-boot.efi buil
 
 ## Test
 
-On Windows, run the two VM suites together with the release check below. It creates a fresh test VM and disk, verifies the ISO hash again afterward, and writes `passed.json` with the tested hash and emulator versions only after both suites pass. If QEMU is outside `PATH`, pass its executable as `-Qemu`.
+On Windows, run the two VM suites together with the release check below. It creates a fresh test VM and disk, verifies the ISO hash again afterward, and writes `passed.json` with the tested hash and emulator versions only after both suites pass. If QEMU is outside `PATH`, pass its executable as `-Qemu`. Add `-BootDisk .\build\rustic-boot.img` to also verify hard-disk startup on both hypervisors.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\test-windows.ps1 -Iso .\build\rustic-graphite-x86_64.iso -Ovmf .\OVMF.fd

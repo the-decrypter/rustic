@@ -7,6 +7,7 @@ use crate::files::{Action, Files};
 use crate::graphite::{Desktop, HISTORY_LEN, LINE_LEN};
 use crate::machine::{self, Event, Input, Key};
 use crate::memory::FramePool;
+use crate::paging;
 use crate::windows::App;
 
 const STACK_LEN: usize = 256 * 1024;
@@ -31,6 +32,15 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
     machine::log(format_args!(
         "rustic kernel: entered after exit boot services\n"
     ));
+    let stack = unsafe { addr_of_mut!(KERNEL_STACK.0) } as usize;
+    match paging::activate(info, stack..stack + STACK_LEN, run as *const () as usize) {
+        Ok(()) => machine::log(format_args!(
+            "rustic kernel: kernel-owned page tables active\n"
+        )),
+        Err(reason) => machine::log(format_args!(
+            "rustic kernel: using firmware page tables: {reason}\n"
+        )),
+    }
     machine::log(format_args!(
         "rustic kernel: {} memory descriptors, {} conventional pages\n",
         info.descriptors, info.conventional_pages

@@ -92,13 +92,33 @@ struct ModeInfo {
 }
 
 #[repr(C)]
-struct MemoryDescriptor {
-    kind: u32,
+pub struct MemoryDescriptor {
+    pub kind: u32,
     padding: u32,
-    physical_start: u64,
+    pub physical_start: u64,
     virtual_start: u64,
-    page_count: u64,
-    attributes: u64,
+    pub page_count: u64,
+    pub attributes: u64,
+}
+
+#[derive(Clone, Copy)]
+pub struct MemoryMap {
+    storage: *const u8,
+    pub size: usize,
+    stride: usize,
+}
+
+impl MemoryMap {
+    pub fn address(self) -> usize {
+        self.storage as usize
+    }
+
+    pub fn regions(self) -> impl Iterator<Item = MemoryDescriptor> {
+        (0..self.size).step_by(self.stride).map(move |offset| {
+            // The loader owns this map and validates its length and entry size before handoff.
+            unsafe { read_unaligned(self.storage.add(offset).cast::<MemoryDescriptor>()) }
+        })
+    }
 }
 
 #[repr(C, align(16))]
@@ -112,6 +132,7 @@ pub struct BootInfo {
     pub descriptors: usize,
     pub conventional_pages: u64,
     pub frame_pool_base: usize,
+    pub memory_map: MemoryMap,
 }
 
 unsafe fn graphics(services: &BootServices) -> Option<Framebuffer> {
@@ -216,6 +237,11 @@ pub unsafe fn leave_firmware(image: Handle, system: *mut SystemTable) -> Result<
                     descriptors: map_size / stride,
                     conventional_pages,
                     frame_pool_base: frame_pool_base as usize,
+                    memory_map: MemoryMap {
+                        storage,
+                        size: map_size,
+                        stride,
+                    },
                 });
             }
             INVALID_PARAMETER => continue,

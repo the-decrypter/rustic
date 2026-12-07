@@ -47,6 +47,7 @@ def png_size(data):
 
 def boot(vm, persistent=True):
     vm.serial.expect("rustic kernel: entered after exit boot services")
+    vm.serial.expect("rustic kernel: kernel-owned page tables active")
     vm.serial.expect("frame pool self-check passed, 64 free frames")
     vm.serial.expect("graphite: ps/2 pointer ready")
     vm.serial.expect("graphite: framebuffer")

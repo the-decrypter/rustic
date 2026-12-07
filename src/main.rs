@@ -9,6 +9,7 @@ mod graphite;
 mod kernel;
 mod machine;
 mod memory;
+mod paging;
 mod storage;
 mod windows;
 

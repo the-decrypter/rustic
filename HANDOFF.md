@@ -1,6 +1,6 @@
 # Rustic Graphite handoff
 
-Graphite v0.4.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has a legacy interrupt timer and halts the CPU between polling passes when that timer is available.
+Graphite v0.5.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has a legacy interrupt timer, its own initial page tables, and an idle loop that halts the CPU between polling passes when a timer is available.
 
 ## Implementation
 
@@ -10,6 +10,7 @@ Graphite v0.4.0 boots Rustic’s original x86-64 kernel after UEFI handoff and o
 | Kernel stack, polling loop, monitor terminal | `src/kernel.rs` |
 | Serial, keyboard and mouse PS/2 demultiplexing, IDT, legacy IRQ timer | `src/machine.rs` |
 | Frame pool | `src/memory.rs` |
+| Kernel-built x86-64 bootstrap page tables | `src/paging.rs` |
 | Window focus, stacking, movement, resize, maximize and visibility | `src/windows.rs` |
 | Software repaint, app shelf, title bars, pointer, and app drawing | `src/graphite.rs`, `src/framebuffer.rs` |
 | Folder navigation, file operations, text editing | `src/files.rs` |
@@ -18,16 +19,18 @@ Graphite v0.4.0 boots Rustic’s original x86-64 kernel after UEFI handoff and o
 
 Graphite hosts Files, Editor, and Terminal in the kernel’s single input loop. The window manager tracks z-order and damages only the affected areas for pointer movement and window transforms. It routes keys to the focused window. The shell also accepts serial input.
 
+The bootstrap page tables identity-map low memory needed by the kernel and framebuffer. The kernel builds them from the UEFI map, explicitly covers the active descriptor tables, leaves page zero unmapped, and verifies that CR3 points at the new tables. This is a supervisor-only bootstrap map. The kernel retains firmware paging if required memory lies outside its supported low-memory range or if the firmware uses five-level paging. [Intel system programming manuals](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
+
 The VDI or raw data image is dedicated to Rustic. The IDE driver checks sector zero for the Rustic marker before issuing writes. The volume alternates between two checksummed snapshots and flushes data before publishing the new snapshot header. If the newest snapshot has damaged data, the prior valid one is used. If both fail validation, the disk is left intact and Files uses session storage. The snapshot format is specific to this development build.
 
 ## Verification
 
 The ISO was built on Windows with Rust 1.100.1 using `tools/build-windows.ps1`. Both QEMU 10.2.0 with OVMF and Oracle VirtualBox 7.2.22 ran on the same Windows host with 256 MiB of guest RAM. QEMU used a 1280 × 800 framebuffer. VirtualBox used 1024 × 768 with VBoxSVGA.
 
-The automated smoke tests exercise UEFI handoff, boot memory and the frame pool, Files navigation, file and folder creation, rename, delete confirmation, case-preserving text editing, and exact persisted contents across cold boots. They verify file copies, file moves, recursive folder copies, name collision protection, and rejection of a move into the source folder. They also test keyboard focus, window close, maximize, restore and minimize, pointer drag and resize, framebuffer captures, and a timer that advances across an idle interval. The QEMU test additionally exercises recovery from a corrupted newest snapshot, boot without a data disk, and the fatal NMI path.
+The automated smoke tests exercise UEFI handoff, a switch to kernel-owned paging, boot memory and the frame pool, Files navigation, file and folder creation, rename, delete confirmation, case-preserving text editing, and exact persisted contents across cold boots. They verify file copies, file moves, recursive folder copies, name collision protection, and rejection of a move into the source folder. They also test keyboard focus, window close, maximize, restore and minimize, pointer drag and resize, framebuffer captures, and a timer that advances across an idle interval. The QEMU test additionally exercises recovery from a corrupted newest snapshot, boot without a data disk, and the fatal NMI path.
 
 The [README](README.md) has the build and test commands. The smoke runs write serial logs and PNGs under their output directories.
 
 ## Scope
 
-This is a VM development build with three built-in windows, a limited text editor, and a small custom volume. It uses firmware-established paging, a single core, PS/2 polling, and a fatal common exception handler. The 8259 PIC routes the 100 Hz PIT interrupt. Systems without the legacy timer path fall back to polling. Guest Additions, Windows host files and shared folders, general-purpose filesystems, user processes, an installer, Secure Boot signing, and physical hardware verification are pending. Licensing selection is pending.
+This is a VM development build with three built-in windows, a limited text editor, and a small custom volume. It runs on one core and uses PS/2 polling and a fatal common exception handler. The 8259 PIC routes the 100 Hz PIT interrupt. Systems without the legacy timer path fall back to polling. Guest Additions, Windows host files and shared folders, general-purpose filesystems, user processes, an installer, Secure Boot signing, and physical hardware verification are pending. Licensing selection is pending.

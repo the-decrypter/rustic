@@ -4,10 +4,10 @@ Rustic is an independent x86-64 UEFI operating system project. Graphite runs a n
 
 ## Run on Windows with Oracle VirtualBox
 
-Download the ISO and `setup-rustic-virtualbox.ps1` from the [Graphite v0.4.0 release](https://github.com/the-decrypter/rustic/releases/tag/v0.4.0). Save them in the same folder and run this command from PowerShell on a Windows PC with VirtualBox installed. Omit `-Start` to configure the VM without opening it.
+Download the ISO and `setup-rustic-virtualbox.ps1` from the [Graphite v0.5.0 release](https://github.com/the-decrypter/rustic/releases/tag/v0.5.0). Save them in the same folder and run this command from PowerShell on a Windows PC with VirtualBox installed. Omit `-Start` to configure the VM without opening it.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-rustic-virtualbox.ps1 -Iso .\rustic-graphite-v0.4.0-x86_64.iso -Start
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-rustic-virtualbox.ps1 -Iso .\rustic-graphite-v0.5.0-x86_64.iso -Start
 ```
 
 The script creates `Rustic Graphite` with 256 MiB RAM, 64-bit EFI, VBoxSVGA, a PS/2 keyboard and mouse, and an IDE controller. It attaches the ISO as the secondary master DVD and creates a small Rustic VDI on the primary master port. The VDI keeps saved files across boots. Use `-SessionOnly` to boot without it or `-Name` to create another VM alongside an existing one. [Oracle VirtualBox VM configuration](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/working-with-vms.html)
@@ -48,6 +48,12 @@ python tools/make_iso.py target/x86_64-unknown-uefi/release/rustic-boot.efi buil
 ```
 
 ## Test
+
+On Windows, run the two VM suites together with the release check below. It creates a fresh test VM and disk, verifies the ISO hash again afterward, and writes `passed.json` with the tested hash and emulator versions only after both suites pass. If QEMU is outside `PATH`, pass its executable as `-Qemu`.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\test-windows.ps1 -Iso .\build\rustic-graphite-x86_64.iso -Ovmf .\OVMF.fd
+```
 
 For QEMU, provide a combined OVMF firmware image. The smoke test creates a temporary data disk, exercises Files and the window manager, checks persistence and snapshot recovery across boots, and captures screenshots. Use a new output folder when rerunning it.
 

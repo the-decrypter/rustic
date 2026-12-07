@@ -55,6 +55,10 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
         };
     if user_ready {
         machine::log(format_args!("rustic kernel: user mode ready\n"));
+        machine::log(format_args!(
+            "rustic kernel: foreground root {:#x}\n",
+            paging::active_root()
+        ));
     }
     machine::log(format_args!(
         "rustic kernel: {} memory descriptors, {} conventional pages\n",

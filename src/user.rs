@@ -286,7 +286,10 @@ global_asm!(
     "rustic_disk_program_end:",
     ".globl rustic_job_start", ".globl rustic_job_end",
     "rustic_job_start:",
-    "mov r12, rcx", "lea r13, [rcx + 40]", "movabs rbx, {file_name}", "mov [rbx], rcx",
+    "mov r12, rcx", "lea r13, [rcx + 40]", "movabs rbx, {file_name}",
+    "cmp qword ptr [rbx], 0", "jne 10f",
+    "cmp qword ptr [rsp - 8], 0", "jne 10f",
+    "mov [rbx], rcx", "mov [rsp - 8], rcx",
     // Both jobs start clean, keep different register values, and verify them after switching.
     "movq rax, xmm15", "test rax, rax", "jne 10f",
     "stmxcsr [rbx + 16]", "cmp dword ptr [rbx + 16], 0x1f80", "jne 10f",
@@ -296,6 +299,7 @@ global_asm!(
     "mov eax, 6", "int 0x80", "lea r14, [rax + 90]",
     "9:", "pause", "mov eax, 6", "int 0x80", "cmp rax, r14", "jb 9b",
     "cmp [rbx], r12", "jne 10f",
+    "cmp [rsp - 8], r12", "jne 10f",
     "movq rax, xmm15", "cmp rax, r12", "jne 10f",
     "fistp qword ptr [rbx + 8]", "cmp [rbx + 8], r12", "jne 10f",
     "stmxcsr [rbx + 16]", "cmp [rbx + 16], r15d", "jne 10f",
@@ -473,8 +477,7 @@ pub fn run(program: Program<'_>, volume: &Storage) -> Outcome {
         Program::Spin => (image(), &[], offset_of(addr_of!(rustic_user_spin)), 0),
         Program::File(file) => (file.code, file.data, file.entry_offset, 0),
     };
-    crate::paging::install_user_image(image, data);
-    crate::paging::reset_user_stack();
+    crate::paging::prepare_foreground(image, data);
     unsafe {
         OUTPUT_LEN = 0;
     }

@@ -49,6 +49,7 @@ def boot(vm, persistent=True):
     vm.serial.expect("rustic kernel: entered after exit boot services")
     vm.serial.expect("rustic kernel: kernel-owned page tables active")
     vm.serial.expect("rustic kernel: user mode ready")
+    foreground = vm.serial.expect_pattern(rb"rustic kernel: foreground root (0x[0-9a-f]+)").group(1)
     vm.serial.expect("frame pool self-check passed, 64 free frames")
     vm.serial.expect("graphite: ps/2 pointer ready")
     vm.serial.expect("graphite: framebuffer")
@@ -56,10 +57,11 @@ def boot(vm, persistent=True):
     vm.serial.expect("rustic kernel: 100 hz interrupt timer ready")
     vm.serial.expect("graphite: ps/2 interrupts ready")
     vm.serial.expect("rustic kernel: input ready")
+    return foreground
 
 
 def verify_creation(vm, output, persistent=True):
-    boot(vm, persistent)
+    foreground = boot(vm, persistent)
     start = vm.screenshot(output / "graphite-files.png")
     png_size(start)
 
@@ -145,6 +147,7 @@ def verify_creation(vm, output, persistent=True):
     vm.serial.expect("background jobs queued")
     vm.key("f2")
     switches = vm.serial.expect_pattern(rb"(?s).*?jobs: complete").group(0)
+    check_job_roots(switches, foreground)
     # These exit codes require both jobs to recover their own x87, XMM, MXCSR and data state.
     for marker in (b"jobs: task 1 preempted", b"jobs: task 2 preempted", b"graphite: focused Files",
                    b"jobs: task 1 exited 41", b"jobs: task 2 exited 42"):
@@ -152,6 +155,13 @@ def verify_creation(vm, output, persistent=True):
             raise RuntimeError(f"Missing progress between task slices: {marker!r} in {switches!r}")
     vm.key("f1")
     vm.serial.expect("graphite: focused Terminal")
+    vm.type_text("jobs")
+    vm.key("ret")
+    vm.serial.expect("background jobs queued")
+    second_run = vm.serial.expect_pattern(rb"(?s).*?jobs: complete").group(0)
+    check_job_roots(second_run, foreground)
+    if b"jobs: task 1 exited 41" not in second_run or b"jobs: task 2 exited 42" not in second_run:
+        raise RuntimeError(f"Reused task slots did not start with clean memory: {second_run!r}")
     vm.type_text("run")
     vm.key("ret")
     vm.serial.expect("hello from user mode")
@@ -173,6 +183,12 @@ def verify_creation(vm, output, persistent=True):
     vm.key("f2")
     vm.serial.expect("graphite: focused Files")
     return png_size(start)
+
+
+def check_job_roots(switches, foreground):
+    roots = re.findall(rb"jobs: task [12] root (0x[0-9a-f]+)", switches)
+    if len(roots) != 2 or len(set(roots + [foreground])) != 3:
+        raise RuntimeError(f"Each task must use its own CR3, got {roots!r} and foreground {foreground!r}")
 
 
 def verify_timer(vm):

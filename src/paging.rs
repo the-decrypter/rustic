@@ -36,29 +36,57 @@ impl Table {
 
 #[repr(C)]
 struct Tables {
-    root: Table,
     pdpt: Table,
     directories: [Table; 4],
     small: [Table; SMALL_TABLES],
-    user_pdpt: Table,
-    user_directory: Table,
-    user_pages: Table,
-    user_code: Table,
-    user_data: Table,
-    user_stack: Table,
+    spaces: [UserTables; USER_SPACES],
+}
+
+#[repr(C)]
+struct UserTables {
+    root: Table,
+    pdpt: Table,
+    directory: Table,
+    pages: Table,
+    code: Table,
+    data: Table,
+    stack: Table,
+}
+
+impl UserTables {
+    const EMPTY: Self = Self {
+        root: Table::EMPTY,
+        pdpt: Table::EMPTY,
+        directory: Table::EMPTY,
+        pages: Table::EMPTY,
+        code: Table::EMPTY,
+        data: Table::EMPTY,
+        stack: Table::EMPTY,
+    };
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct UserSpace(usize);
+
+const FOREGROUND: UserSpace = UserSpace(0);
+pub(crate) const BACKGROUND: [UserSpace; 2] = [UserSpace(1), UserSpace(2)];
+const USER_SPACES: usize = 1 + BACKGROUND.len();
+
+impl UserSpace {
+    fn tables(self) -> *mut UserTables {
+        unsafe { addr_of_mut!(TABLES.spaces).cast::<UserTables>().add(self.0) }
+    }
+
+    fn root(self) -> usize {
+        unsafe { addr_of_mut!((*self.tables()).root) as usize }
+    }
 }
 
 static mut TABLES: Tables = Tables {
-    root: Table::EMPTY,
     pdpt: Table::EMPTY,
     directories: [const { Table::EMPTY }; 4],
     small: [const { Table::EMPTY }; SMALL_TABLES],
-    user_pdpt: Table::EMPTY,
-    user_directory: Table::EMPTY,
-    user_pages: Table::EMPTY,
-    user_code: Table::EMPTY,
-    user_data: Table::EMPTY,
-    user_stack: Table::EMPTY,
+    spaces: [const { UserTables::EMPTY }; USER_SPACES],
 };
 
 fn try_enable_nx() -> bool {
@@ -75,57 +103,59 @@ fn try_enable_nx() -> bool {
     true
 }
 
-fn map_user_program(tables: &mut Tables) -> bool {
-    let image = crate::user::image();
-    if image.is_empty() || image.len() > PAGE_BYTES || !try_enable_nx() {
-        return false;
+fn map_user_spaces(tables: &mut Tables) -> bool {
+    let supervisor = addr_of_mut!(tables.pdpt) as u64 | PRESENT | WRITABLE;
+    let user_ready = try_enable_nx();
+    for space in &mut tables.spaces {
+        space.root.0[0] = supervisor;
+        if !user_ready {
+            continue;
+        }
+        let parent = PRESENT | WRITABLE | USER;
+        space.root.0[USER_PML4_SLOT] = addr_of_mut!(space.pdpt) as u64 | parent;
+        space.pdpt.0[0] = addr_of_mut!(space.directory) as u64 | parent;
+        space.directory.0[0] = addr_of_mut!(space.pages) as u64 | parent;
+        space.pages.0[0] = addr_of_mut!(space.code) as u64 | PRESENT | USER;
+        let writable = PRESENT | USER | WRITABLE | NO_EXECUTE;
+        space.pages.0[1] = addr_of_mut!(space.data) as u64 | writable;
+        space.pages.0[3] = addr_of_mut!(space.stack) as u64 | writable;
     }
-    let parent = PRESENT | WRITABLE | USER;
-    tables.root.0[USER_PML4_SLOT] = addr_of_mut!(tables.user_pdpt) as u64 | parent;
-    tables.user_pdpt.0[0] = addr_of_mut!(tables.user_directory) as u64 | parent;
-    tables.user_directory.0[0] = addr_of_mut!(tables.user_pages) as u64 | parent;
-    let code = addr_of_mut!(tables.user_code).cast::<u8>();
-    unsafe { core::ptr::copy_nonoverlapping(image.as_ptr(), code, image.len()) };
-    tables.user_pages.0[0] = code as u64 | PRESENT | USER;
-    tables.user_pages.0[1] =
-        addr_of_mut!(tables.user_data) as u64 | PRESENT | USER | WRITABLE | NO_EXECUTE;
-    tables.user_pages.0[3] =
-        addr_of_mut!(tables.user_stack) as u64 | PRESENT | USER | WRITABLE | NO_EXECUTE;
-    true
+    user_ready
 }
 
-pub fn reset_user_stack() {
-    let stack = unsafe { addr_of_mut!(TABLES.user_stack).cast::<u8>() };
-    unsafe { core::ptr::write_bytes(stack, 0, PAGE_BYTES) };
+pub(crate) fn active_root() -> usize {
+    let root: usize;
+    unsafe { asm!("mov {}, cr3", out(reg) root, options(nostack, nomem, preserves_flags)) };
+    root & ADDRESS as usize
 }
 
-pub fn restore_user_stack(bytes: &[u8; PAGE_BYTES]) {
-    let stack = unsafe { addr_of_mut!(TABLES.user_stack).cast::<u8>() };
-    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), stack, PAGE_BYTES) };
+fn switch_root(root: usize) {
+    // Every Rustic root maps the same supervisor code, stack and interrupt handlers.
+    unsafe { asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags)) };
 }
 
-pub fn save_user_memory(data: &mut [u8; PAGE_BYTES], stack: &mut [u8; PAGE_BYTES]) {
-    unsafe {
-        core::ptr::copy_nonoverlapping(
-            addr_of_mut!(TABLES.user_data).cast::<u8>(),
-            data.as_mut_ptr(),
-            PAGE_BYTES,
-        );
-        core::ptr::copy_nonoverlapping(
-            addr_of_mut!(TABLES.user_stack).cast::<u8>(),
-            stack.as_mut_ptr(),
-            PAGE_BYTES,
-        );
-    }
+pub(crate) fn in_background_space<T>(space: UserSpace, run: impl FnOnce() -> T) -> T {
+    let foreground = FOREGROUND.root();
+    debug_assert_eq!(active_root(), foreground);
+    switch_root(space.root());
+    let result = run();
+    switch_root(foreground);
+    result
 }
 
-pub fn install_user_image(code: &[u8], data: &[u8]) {
+pub fn prepare_foreground(code: &[u8], data: &[u8]) {
+    prepare(FOREGROUND, code, data);
+}
+
+pub(crate) fn prepare(space: UserSpace, code: &[u8], data: &[u8]) {
     assert!(!code.is_empty() && code.len() <= PAGE_BYTES && data.len() <= PAGE_BYTES);
-    for (source, backing) in [
-        (code, unsafe { addr_of_mut!(TABLES.user_code).cast::<u8>() }),
-        (data, unsafe { addr_of_mut!(TABLES.user_data).cast::<u8>() }),
-    ] {
-        unsafe {
+    let tables = space.tables();
+    unsafe {
+        for (source, backing) in [
+            (code, addr_of_mut!((*tables).code).cast::<u8>()),
+            (data, addr_of_mut!((*tables).data).cast::<u8>()),
+            (&[], addr_of_mut!((*tables).stack).cast::<u8>()),
+        ] {
             core::ptr::copy_nonoverlapping(source.as_ptr(), backing, source.len());
             backing
                 .add(source.len())
@@ -136,20 +166,25 @@ pub fn install_user_image(code: &[u8], data: &[u8]) {
 
 fn user_backing(address: usize, count: usize, write: bool) -> Option<*mut u8> {
     let end = address.checked_add(count)?;
+    let root = active_root();
+    let tables = [FOREGROUND, BACKGROUND[0], BACKGROUND[1]]
+        .into_iter()
+        .find(|space| space.root() == root)?
+        .tables();
     for (start, backing, writable) in [
         (
             USER_CODE,
-            unsafe { addr_of_mut!(TABLES.user_code).cast::<u8>() },
+            unsafe { addr_of_mut!((*tables).code).cast::<u8>() },
             false,
         ),
         (
             USER_DATA,
-            unsafe { addr_of_mut!(TABLES.user_data).cast::<u8>() },
+            unsafe { addr_of_mut!((*tables).data).cast::<u8>() },
             true,
         ),
         (
             USER_STACK_TOP - PAGE_BYTES,
-            unsafe { addr_of_mut!(TABLES.user_stack).cast::<u8>() },
+            unsafe { addr_of_mut!((*tables).stack).cast::<u8>() },
             true,
         ),
     ] {
@@ -271,7 +306,6 @@ pub fn activate(info: BootInfo, stack: Range<usize>, entry: usize) -> Result<boo
         return Err("kernel tables above bootstrap limit");
     }
     let tables = unsafe { &mut *base };
-    tables.root.0[0] = addr_of_mut!(tables.pdpt) as u64 | PRESENT | WRITABLE;
     for (index, directory) in tables.directories.iter_mut().enumerate() {
         tables.pdpt.0[index] = directory as *mut Table as u64 | PRESENT | WRITABLE;
     }
@@ -363,8 +397,8 @@ pub fn activate(info: BootInfo, stack: Range<usize>, entry: usize) -> Result<boo
         }
     }
 
-    let user_ready = map_user_program(map.tables);
-    let root = base as usize;
+    let user_ready = map_user_spaces(map.tables);
+    let root = FOREGROUND.root();
     // Changing CR4.PGE flushes global firmware entries before the new CR3 takes over.
     let no_global = cr4 & !PGE;
     let actual: usize;

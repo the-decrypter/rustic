@@ -8,6 +8,7 @@ import time
 CONTENT = b"Rustic saves text."
 VOLUME_NAME = "vm check"
 FINAL_NAME = "Renamed.txt"
+ARCHIVE = "archive"
 
 
 class Serial:
@@ -93,6 +94,7 @@ def verify_creation(vm, output, persistent=True):
     vm.key("delete")
     vm.key("y")
     vm.serial.expect("files: deleted trash.txt")
+    verify_transfers(vm)
     vm.key("f1")
     vm.serial.expect("graphite: focused Terminal")
     vm.type_text("helx")
@@ -119,12 +121,59 @@ def verify_creation(vm, output, persistent=True):
     return png_size(start)
 
 
+def verify_transfers(vm):
+    vm.key("f6")
+    vm.type_text(ARCHIVE)
+    vm.key("ret")
+    vm.serial.expect(f"files: created {ARCHIVE}")
+    vm.key("ctrl", "x")
+    vm.key("ret")
+    vm.serial.expect(f"files: opened folder {ARCHIVE}")
+    vm.key("ctrl", "v")
+    vm.serial.expect("files: transfer blocked: cannot transfer into itself")
+
+    vm.key("backspace")
+    vm.key("down")
+    vm.key("ctrl", "c")
+    vm.key("up")
+    vm.key("ret")
+    vm.serial.expect(f"files: opened folder {ARCHIVE}")
+    vm.key("ctrl", "v")
+    vm.serial.expect(f"files: copied {FINAL_NAME} to {ARCHIVE}")
+    vm.key("ctrl", "v")
+    vm.serial.expect("files: transfer blocked: name already exists")
+
+    vm.key("backspace")
+    vm.key("down")
+    vm.key("ctrl", "x")
+    vm.key("backspace")
+    vm.key("up")
+    vm.key("ret")
+    vm.serial.expect("files: opened folder projects")
+    vm.key("ctrl", "v")
+    vm.serial.expect(f"files: moved {FINAL_NAME} to projects")
+
+    vm.key("backspace")
+    vm.key("down")
+    vm.key("ret")
+    vm.serial.expect(f"files: opened folder {VOLUME_NAME}")
+    vm.key("ctrl", "c")
+    vm.key("backspace")
+    vm.key("up")
+    vm.key("ret")
+    vm.serial.expect("files: opened folder projects")
+    vm.key("ctrl", "v")
+    vm.serial.expect(f"files: copied {ARCHIVE} to projects")
+
+
 def verify_reopen(vm, output):
     boot(vm)
     vm.key("down")
     vm.key("down")
     vm.key("ret")
     vm.serial.expect(f"files: opened folder {VOLUME_NAME}")
+    vm.key("ret")
+    vm.serial.expect(f"files: opened folder {ARCHIVE}")
     vm.key("ret")
     vm.serial.expect(f"files: opened file {FINAL_NAME} ({len(CONTENT)} bytes)")
     vm.screenshot(output / "editor-reopened.png")
@@ -133,7 +182,7 @@ def verify_reopen(vm, output):
 def verify_pointer(vm, width, height, output):
     scale = 2 if width >= 960 and height >= 600 else 1
     area_w, area_h = width - 16, height - 46 * scale - 2
-    win_w = min(area_w, max(width * 54 // 100, 260 * scale))
+    win_w = min(area_w, max(width * 54 // 100, 272 * scale))
     win_h = min(area_h, max(height * 43 // 100, 112 * scale))
     left = 8 + (area_w - win_w) * 47 // 100
     top = 16 * scale + 2 + (area_h - win_h) * 38 // 100
@@ -161,7 +210,20 @@ def verify_snapshot(path: Path):
         raise RuntimeError("Both storage snapshot banks should have been used")
     index = max(valid, key=lambda i: struct.unpack_from("<Q", data, i + 8)[0])
     records = [data[i:i + 512] for i in range(index + 512, index + 33 * 512, 512)]
-    entries = {record[8:8 + record[2]]: (record[0], record[32:32 + struct.unpack_from("<H", record, 4)[0]])
-               for record in records if record[0]}
-    if entries.get(FINAL_NAME.encode()) != (2, CONTENT) or b"Note.txt" in entries or b"trash.txt" in entries:
-        raise RuntimeError(f"Unexpected persisted files: {entries}")
+    entries = {(record[1], record[8:8 + record[2]]): (
+        idx, record[0], record[32:32 + struct.unpack_from("<H", record, 4)[0]]
+    ) for idx, record in enumerate(records) if idx and record[0]}
+    def folder(parent, name):
+        idx, kind, contents = entries[parent, name]
+        if kind != 1 or contents:
+            raise RuntimeError(f"Expected a folder at {parent}/{name!r}")
+        return idx
+    test_root = folder(0, VOLUME_NAME.encode())
+    projects = folder(0, b"projects")
+    copies = (folder(test_root, ARCHIVE.encode()), projects, folder(projects, ARCHIVE.encode()))
+    found = [(parent, kind, contents) for (parent, name), (_, kind, contents) in entries.items()
+             if name == FINAL_NAME.encode()]
+    if set(found) != {(parent, 2, CONTENT) for parent in copies} or any(
+        name in (b"Note.txt", b"trash.txt") for _, name in entries
+    ):
+        raise RuntimeError(f"Unexpected persisted transfers: {found}")

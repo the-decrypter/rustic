@@ -8,4 +8,5 @@ Use arrow keys and Enter to browse.
 Backspace goes to the parent folder.
 Ctrl+N creates a file. F6 creates a folder.
 F7 renames. Delete removes the selection.
+Ctrl+C copies, Ctrl+X cuts, Ctrl+V pastes.
 Ctrl+S saves a note.

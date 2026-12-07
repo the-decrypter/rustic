@@ -15,6 +15,23 @@ pub enum Command {
     NewFolder,
     Rename,
     Remove,
+    Copy,
+    Cut,
+    Paste,
+}
+
+#[derive(Clone, Copy)]
+enum Clipboard {
+    Copy(Id),
+    Move(Id),
+}
+
+impl Clipboard {
+    fn id(self) -> Id {
+        match self {
+            Self::Copy(id) | Self::Move(id) => id,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -41,6 +58,7 @@ pub struct Files {
     pub selected: usize,
     pub scroll: usize,
     prompt: Option<Prompt>,
+    clipboard: Option<Clipboard>,
     pub message: &'static [u8],
     pub editor: Editor,
 }
@@ -53,6 +71,7 @@ impl Files {
             selected: 0,
             scroll: 0,
             prompt: None,
+            clipboard: None,
             message: b"",
             editor: Editor::new(),
         }
@@ -159,6 +178,26 @@ impl Files {
                 Some(id) => PromptKind::Remove(id),
                 None => return Action::None,
             },
+            Command::Copy | Command::Cut => {
+                if let Some(id) = selected {
+                    let copying = matches!(command, Command::Copy);
+                    self.clipboard = Some(if copying {
+                        Clipboard::Copy(id)
+                    } else {
+                        Clipboard::Move(id)
+                    });
+                    self.message = if copying {
+                        b"copied. choose a folder"
+                    } else {
+                        b"cut. choose a folder"
+                    };
+                }
+                return Action::None;
+            }
+            Command::Paste => {
+                self.paste();
+                return Action::None;
+            }
         };
         let mut prompt = Prompt {
             kind,
@@ -247,6 +286,9 @@ impl Files {
             }
             Key::Enter | Key::Right => return self.command(Command::Open),
             Key::Control(b'n') => return self.command(Command::NewFile),
+            Key::Control(b'c') => return self.command(Command::Copy),
+            Key::Control(b'x') => return self.command(Command::Cut),
+            Key::Control(b'v') => return self.command(Command::Paste),
             Key::NewFolder => return self.command(Command::NewFolder),
             Key::Rename => return self.command(Command::Rename),
             Key::Delete => return self.command(Command::Remove),
@@ -271,6 +313,9 @@ impl Files {
         if was_open {
             self.editor = Editor::new();
         }
+        if self.clipboard.is_some_and(|item| item.id() == id) {
+            self.clipboard = None;
+        }
         self.message = b"deleted";
         let name = core::str::from_utf8(&name[..len]).unwrap_or_default();
         log(format_args!("files: deleted {name}\n"));
@@ -278,6 +323,42 @@ impl Files {
             Action::CloseText
         } else {
             Action::None
+        }
+    }
+
+    pub fn can_paste(&self) -> bool {
+        self.clipboard.is_some() && self.prompt.is_none()
+    }
+
+    fn paste(&mut self) {
+        let Some(clipboard) = self.clipboard else {
+            self.message = b"nothing to paste";
+            return;
+        };
+        let moved = matches!(clipboard, Clipboard::Move(_));
+        let result = if moved {
+            self.storage.move_to(clipboard.id(), self.folder)
+        } else {
+            self.storage.copy_to(clipboard.id(), self.folder)
+        };
+        match result {
+            Ok(id) => {
+                if moved {
+                    self.clipboard = None;
+                }
+                self.find(id);
+                self.message = if moved { b"moved" } else { b"pasted" };
+                let name = core::str::from_utf8(self.storage.entry(id).name()).unwrap_or_default();
+                let directory = core::str::from_utf8(self.storage.entry(self.folder).name())
+                    .unwrap_or_default();
+                let verb = if moved { "moved" } else { "copied" };
+                log(format_args!("files: {verb} {name} to {directory}\n"));
+            }
+            Err(error) => {
+                self.message = error;
+                let message = core::str::from_utf8(error).unwrap_or_default();
+                log(format_args!("files: transfer blocked: {message}\n"));
+            }
         }
     }
 

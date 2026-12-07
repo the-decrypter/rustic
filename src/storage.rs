@@ -332,6 +332,68 @@ impl Storage {
         self.commit(id, before)
     }
 
+    fn check_transfer(&self, id: Id, parent: Id) -> Result<(), &'static [u8]> {
+        if id == ROOT
+            || self.entry(id).kind == Kind::Empty
+            || self.entry(parent).kind != Kind::Folder
+        {
+            return Err(b"invalid source or folder");
+        }
+        let mut ancestor = parent;
+        while ancestor != ROOT {
+            if ancestor == id {
+                return Err(b"cannot transfer into itself");
+            }
+            ancestor = self.entry(ancestor).parent;
+        }
+        self.check_name(parent, self.entry(id).name(), None)
+    }
+
+    pub fn move_to(&mut self, id: Id, parent: Id) -> Result<Id, &'static [u8]> {
+        self.check_transfer(id, parent)?;
+        let before = self.entries[id];
+        self.entries[id].parent = parent;
+        self.commit(id, before)?;
+        Ok(id)
+    }
+
+    pub fn copy_to(&mut self, id: Id, parent: Id) -> Result<Id, &'static [u8]> {
+        self.check_transfer(id, parent)?;
+        // Build the complete subtree before committing. A full disk or failed snapshot
+        // leaves the original volume and its directory links in place.
+        let mut candidate = self.entries;
+        let mut queue = [(ROOT, ROOT); ENTRIES];
+        let mut count = 1;
+        let mut cursor = 0;
+        queue[0] = (id, parent);
+        let mut root_copy = ROOT;
+        while cursor < count {
+            let (original, destination) = queue[cursor];
+            let slot = candidate
+                .iter()
+                .position(|entry| entry.kind == Kind::Empty)
+                .ok_or(b"volume is full" as &[u8])?;
+            candidate[slot] = Entry {
+                parent: destination,
+                ..self.entries[original]
+            };
+            if cursor == 0 {
+                root_copy = slot;
+            }
+            for child in self.children(original) {
+                queue[count] = (child, slot);
+                count += 1;
+            }
+            cursor += 1;
+        }
+        let previous = core::mem::replace(&mut self.entries, candidate);
+        if let Err(error) = self.save() {
+            self.entries = previous;
+            return Err(error);
+        }
+        Ok(root_copy)
+    }
+
     pub fn remove(&mut self, id: Id) -> Result<(), &'static [u8]> {
         if self.children(id).next().is_some() {
             return Err(b"folder is not empty");

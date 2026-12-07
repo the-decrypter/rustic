@@ -1,6 +1,6 @@
 # Rustic Graphite handoff
 
-Graphite v0.2.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer.
+Graphite v0.3.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0.
 
 ## Implementation
 
@@ -24,7 +24,7 @@ The VDI or raw data image is dedicated to Rustic. The IDE driver checks sector z
 
 The ISO was built on Windows with Rust 1.100.1 using `tools/build-windows.ps1`. Both QEMU 10.2.0 with OVMF and Oracle VirtualBox 7.2.22 ran on the same Windows host with 256 MiB of guest RAM. QEMU used a 1280 × 800 framebuffer. VirtualBox used 1024 × 768 with VBoxSVGA.
 
-The automated smoke tests exercised UEFI handoff, boot memory and the frame pool, Files navigation, file and folder creation, rename, delete confirmation, case-preserving text editing, and exact persisted contents across cold boots. They also tested keyboard focus, window close, maximize, restore and minimize, pointer drag and resize, and framebuffer captures. The QEMU test additionally exercised recovery from a corrupted newest snapshot, boot without a data disk, and the fatal NMI path.
+The automated smoke tests exercise UEFI handoff, boot memory and the frame pool, Files navigation, file and folder creation, rename, delete confirmation, case-preserving text editing, and exact persisted contents across cold boots. They verify file copies, file moves, recursive folder copies, name collision protection, and rejection of a move into the source folder. They also test keyboard focus, window close, maximize, restore and minimize, pointer drag and resize, and framebuffer captures. The QEMU test additionally exercises recovery from a corrupted newest snapshot, boot without a data disk, and the fatal NMI path.
 
 The [README](README.md) has the build and test commands. The smoke runs write serial logs and PNGs under their output directories.
 

@@ -4,10 +4,10 @@ Rustic is an independent x86-64 UEFI operating system project. Graphite runs a n
 
 ## Run on Windows with Oracle VirtualBox
 
-Download the ISO and `setup-rustic-virtualbox.ps1` from the [Graphite release](https://github.com/the-decrypter/rustic/releases/tag/v0.2.0). Save them in the same folder and run this command from PowerShell on a Windows PC with VirtualBox installed. Omit `-Start` to configure the VM without opening it.
+Download the ISO and `setup-rustic-virtualbox.ps1` from the [Graphite v0.3.0 release](https://github.com/the-decrypter/rustic/releases/tag/v0.3.0). Save them in the same folder and run this command from PowerShell on a Windows PC with VirtualBox installed. Omit `-Start` to configure the VM without opening it.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-rustic-virtualbox.ps1 -Iso .\rustic-graphite-v0.2.0-x86_64.iso -Start
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-rustic-virtualbox.ps1 -Iso .\rustic-graphite-v0.3.0-x86_64.iso -Start
 ```
 
 The script creates `Rustic Graphite` with 256 MiB RAM, 64-bit EFI, VBoxSVGA, a PS/2 keyboard and mouse, and an IDE controller. It attaches the ISO as the secondary master DVD and creates a small Rustic VDI on the primary master port. The VDI keeps saved files across boots. Use `-SessionOnly` to boot without it or `-Name` to create another VM alongside an existing one. [Oracle VirtualBox VM configuration](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/working-with-vms.html)
@@ -23,6 +23,7 @@ For manual setup, create an `Other/Unknown (64-bit)` VM with EFI enabled, VBoxSV
 | Move or resize | Drag the title bar or the lower-right corner |
 | Navigate Files | Click a row and then **open**, or use arrow keys and Enter. Backspace goes to the parent folder. |
 | Create, rename, or delete | Use the toolbar, or press Ctrl+N, F6, F7, or Delete. Deleting requires confirmation. |
+| Copy or move files and folders | Select an item, use **copy** or **cut** (Ctrl+C or Ctrl+X), open a destination folder, and use **paste** (Ctrl+V). Copies include all files in a folder. Existing names are protected. |
 | Edit and save a note | Open a file with Files, then click **save** or press Ctrl+S. |
 
 The current Rustic volume supports up to 31 items under `home`, ASCII names up to 24 characters, and text files up to 480 bytes. The persistent VDI belongs to Rustic. Host Windows files and shared folders require future disk and filesystem support.

@@ -48,7 +48,7 @@ impl Windows {
             width.saturating_sub(16),
             height.saturating_sub(46 * scale + 2),
         );
-        let minimum = ((260 * scale).min(area.w), (112 * scale).min(area.h));
+        let minimum = ((272 * scale).min(area.w), (112 * scale).min(area.h));
         let initial = |w: usize, h: usize, x_bias: usize, y_bias: usize| {
             let w = w.max(minimum.0).min(area.w);
             let h = h.max(minimum.1).min(area.h);

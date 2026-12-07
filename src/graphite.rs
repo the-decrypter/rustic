@@ -262,8 +262,11 @@ impl Desktop {
             files.parent();
             return;
         }
-        for (button, _, action) in self.toolbar(r) {
+        for (button, _, action) in self.toolbar(r).chain(self.clipboard_buttons(r)) {
             if button.contains(x, y) {
+                if matches!(action, Command::Paste) && !files.can_paste() {
+                    return;
+                }
                 let effect = files.command(action);
                 self.action(effect);
                 return;
@@ -469,6 +472,26 @@ impl Desktop {
             .take_while(move |(rect, _, _)| rect.right() <= r.right().saturating_sub(3 * s))
     }
 
+    fn clipboard_buttons(
+        &self,
+        r: Rect,
+    ) -> impl Iterator<Item = (Rect, &'static [u8], Command)> + use<> {
+        let s = self.s;
+        let labels: [(&[u8], Command); 3] = [
+            (b"copy", Command::Copy),
+            (b"cut", Command::Cut),
+            (b"paste", Command::Paste),
+        ];
+        labels
+            .into_iter()
+            .enumerate()
+            .map(move |(index, (label, action))| {
+                let x = r.right().saturating_sub((128 - index * 39) * s);
+                let y = r.bottom().saturating_sub(12 * s);
+                (Rect::new(x, y, 37 * s, 11 * s), label, action)
+            })
+    }
+
     fn files(&self, fb: &Framebuffer, r: Rect, files: &Files) {
         let s = self.s;
         if r.w < 100 * s || r.h < 80 * s {
@@ -536,16 +559,44 @@ impl Desktop {
                 list_fb.text(list.right() - 43 * s, y + 3 * s, s, kind, 158);
             }
         }
+        let buttons_x = r.right().saturating_sub(131 * s).max(r.x);
         status(
-            fb,
+            &fb.clipped(Rect::new(r.x, r.y, buttons_x - r.x, r.h)),
             r,
             s,
             if files.message.is_empty() {
-                b"enter to open"
+                if files.can_paste() {
+                    b"ctrl+v to paste"
+                } else {
+                    b"enter to open"
+                }
             } else {
                 files.message
             },
         );
+        fb.rect(
+            buttons_x,
+            r.bottom() - 13 * s,
+            r.right() - buttons_x - 1,
+            1,
+            56,
+        );
+        for (button, label, action) in self.clipboard_buttons(r) {
+            let enabled = if matches!(action, Command::Paste) {
+                files.can_paste()
+            } else {
+                listing.len != 0 && files.prompt().is_none()
+            };
+            fill(fb, button, if enabled { 39 } else { 30 });
+            frame(fb, button, if enabled { 67 } else { 49 });
+            fb.text(
+                button.x + 3 * s,
+                button.y + 2 * s,
+                s,
+                label,
+                if enabled { 207 } else { 120 },
+            );
+        }
         if let Some((label, name)) = files.prompt() {
             let w = (180 * s).min(r.w - 4 * s);
             let prompt = Rect::new(r.x + (r.w - w) / 2, r.y + 55 * s, w, 47 * s);

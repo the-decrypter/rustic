@@ -7,7 +7,7 @@ import subprocess
 import time
 
 from graphite_checks import Serial, boot, verify_creation, verify_pointer, verify_reopen, verify_snapshot
-from graphite_checks import LARGE_CONTENT, verify_large_edit, verify_large_open, verify_large_snapshot
+from graphite_checks import LARGE_EDITED_BYTES, verify_large_edit, verify_large_open, verify_large_snapshot
 from graphite_checks import verify_migrated, verify_migrated_snapshot
 
 
@@ -17,6 +17,7 @@ KEYS.update({f"f{i}": (0x3a + i,) for i in range(1, 8)})
 KEYS.update({char: (code,) for code, char in enumerate("1234567890", 0x02)})
 KEYS[";"] = (0x27,)
 KEYS["/"] = (0x35,)
+KEYS["right"] = (0xe0, 0x4d)
 KEYS.update({"ret": (0x1c,), "esc": (0x01,), "backspace": (0x0e,), "ctrl": (0x1d,),
              "shift": (0x2a,), " ": (0x39,), ".": (0x34,), "down": (0xe0, 0x50), "up": (0xe0, 0x48),
              "delete": (0xe0, 0x53)})
@@ -115,7 +116,7 @@ def main():
         return
     with vm.running(output / "serial-first.log"):
         if args.large_data_vdi:
-            verify_large_edit(vm)
+            columns = verify_large_edit(vm)
         elif args.migrated_data_vdi:
             verify_migrated(vm)
         else:
@@ -123,7 +124,7 @@ def main():
             verify_pointer(vm, width, height, output)
     with vm.running(output / "serial-reopen.log"):
         if args.large_data_vdi:
-            verify_large_open(vm, len(LARGE_CONTENT) + 1)
+            verify_large_open(vm, LARGE_EDITED_BYTES)
         elif args.migrated_data_vdi:
             verify_migrated(vm, edited=True)
         else:
@@ -134,7 +135,7 @@ def main():
     vdi = args.large_data_vdi or args.migrated_data_vdi or args.data_vdi
     vm.call("clonemedium", "disk", str(vdi.resolve()), str(raw), "--format", "RAW")
     if args.large_data_vdi:
-        verify_large_snapshot(raw)
+        verify_large_snapshot(raw, columns)
         print("Passed VirtualBox multi-sector file edit, executable and cold boot")
     elif args.migrated_data_vdi:
         verify_migrated_snapshot(raw)

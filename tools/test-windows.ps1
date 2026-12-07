@@ -50,7 +50,7 @@ $migratedSeedHash = (Get-FileHash -LiteralPath $migratedSeed -Algorithm SHA256).
 if ($LASTEXITCODE -ne 0) { throw 'Data image migration checks failed.' }
 
 $largeText = Join-Path $output 'big.txt'
-[IO.File]::WriteAllBytes($largeText, [Text.Encoding]::ASCII.GetBytes(("Rustic large file.`n" * 36)))
+[IO.File]::WriteAllBytes($largeText, [Text.Encoding]::ASCII.GetBytes(('a' * 100) + "`nq`n" + ("Rustic large file.`n" * 30)))
 $largeProgram = Join-Path $output 'large-zhost.elf'
 $largeSeed = Join-Path $output 'large-program-data.raw'
 & $python.Source (Join-Path $PSScriptRoot 'make_user_elf.py') --hex --large-files --data $largeText (Join-Path $project 'examples/hello.hex') $largeProgram

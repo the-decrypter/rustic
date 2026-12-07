@@ -10,7 +10,7 @@ import subprocess
 import time
 
 from graphite_checks import Serial, boot, verify_creation, verify_pointer, verify_reopen, verify_snapshot
-from graphite_checks import LARGE_CONTENT, verify_large_edit, verify_large_open, verify_large_snapshot
+from graphite_checks import LARGE_EDITED_BYTES, verify_large_edit, verify_large_open, verify_large_snapshot
 from graphite_checks import verify_migrated, verify_migrated_snapshot
 from make_data_disk import create as create_data_disk
 
@@ -197,10 +197,10 @@ def main():
         with large.open("xb") as image:
             image.write(args.large_data.read_bytes())
         with running(args, output / "large-first", large) as vm:
-            verify_large_edit(vm)
+            columns = verify_large_edit(vm)
         with running(args, output / "large-reopen", large) as vm:
-            verify_large_open(vm, len(LARGE_CONTENT) + 1)
-        verify_large_snapshot(large)
+            verify_large_open(vm, LARGE_EDITED_BYTES)
+        verify_large_snapshot(large, columns)
         print("Passed QEMU multi-sector file edit, executable and cold boot")
     if args.migrated_data:
         migrated = output / "migrated-data.raw"

@@ -12,7 +12,9 @@ from export_data_disk import export
 CONTENT = b"Rustic saves text."
 NATIVE_CONTENT = b"native file from Rustic"
 UPDATED_CONTENT = b"updated by a native task"
-LARGE_CONTENT = b"Rustic large file.\n" * 36
+LARGE_PREFIX = b"a" * 100 + b"\nq\n"
+LARGE_CONTENT = LARGE_PREFIX + b"Rustic large file.\n" * 30
+LARGE_EDITED_BYTES = len(LARGE_CONTENT) + 2
 VOLUME_NAME = "vm check"
 FINAL_NAME = "Renamed.txt"
 ARCHIVE = "archive"
@@ -58,7 +60,8 @@ def boot(vm, persistent=True):
     foreground = vm.serial.expect_pattern(rb"rustic kernel: foreground root (0x[0-9a-f]+)").group(1)
     vm.serial.expect("frame pool self-check passed, 64 free frames")
     vm.serial.expect("graphite: ps/2 pointer ready")
-    vm.serial.expect("graphite: framebuffer")
+    framebuffer = vm.serial.expect_pattern(rb"graphite: framebuffer (\d+)x(\d+)")
+    vm.framebuffer_size = tuple(map(int, framebuffer.groups()))
     vm.serial.expect("files: data disk ready" if persistent else "files: session storage ready")
     vm.serial.expect("rustic kernel: 100 hz interrupt timer ready")
     vm.serial.expect("graphite: ps/2 interrupts ready")
@@ -507,26 +510,38 @@ def verify_large_open(vm, size):
 
 def verify_large_edit(vm):
     verify_large_open(vm, len(LARGE_CONTENT))
+    for key in ("right", "right", "right", "down", "down", "up"):
+        vm.key(key)
     vm.key("x")
+    for _ in range(3):
+        vm.key("down")
+    vm.key("y")
     vm.key("ctrl", "s")
-    vm.serial.expect(f"files: saved big.txt ({len(LARGE_CONTENT) + 1} bytes)")
+    vm.serial.expect(f"files: saved big.txt ({LARGE_EDITED_BYTES} bytes)")
     vm.key("f1")
     vm.serial.expect("graphite: focused Terminal")
     vm.type_fast("exec projects/zhost.elf\n")
     vm.serial.expect("hello from Windows")
     vm.serial.expect("user exit code 45")
+    width, height = vm.framebuffer_size
+    scale = 2 if width >= 960 and height >= 600 else 1
+    editor_width = min(width - 16, max(width * 46 // 100, 272 * scale))
+    return (editor_width - 16 * scale) // (6 * scale)
 
 
-def verify_large_snapshot(path: Path):
+def verify_large_snapshot(path: Path, columns):
     entries = snapshot_entries(path, large=True)
     projects, _, _ = entries[0, b"projects"]
     _, kind, contents = entries[projects, b"big.txt"]
-    if kind != 2 or contents != b"x" + LARGE_CONTENT:
+    insert_x = columns + 3
+    insert_y = len(LARGE_PREFIX) + 4
+    expected = LARGE_CONTENT[:insert_x] + b"x" + LARGE_CONTENT[insert_x:insert_y] + b"y" + LARGE_CONTENT[insert_y:]
+    if kind != 2 or contents != expected:
         raise RuntimeError("A multi-sector edit was not persisted byte for byte")
     _, kind, binary = entries[projects, b"zhost.elf"]
     if kind != 2 or len(binary) <= 480 or unpack_program_count(binary) != 2:
         raise RuntimeError("The multi-sector ELF was not persisted")
-    verify_export(path, "home/projects/big.txt", b"x" + LARGE_CONTENT)
+    verify_export(path, "home/projects/big.txt", expected)
 
 
 def verify_migrated(vm, edited=False):

@@ -81,6 +81,11 @@ impl Desktop {
         files.fit(self.file_rows(self.windows.window(App::Files).rect));
     }
 
+    pub fn editor_columns(&self) -> usize {
+        let width = self.windows.window(App::Editor).rect.w;
+        (width.saturating_sub(16 * self.s) / (6 * self.s)).max(1)
+    }
+
     pub fn shortcut(&mut self, key: Key, files: &mut Files) -> bool {
         match key {
             Key::ShowTerminal => self.show(App::Terminal),
@@ -250,7 +255,7 @@ impl Desktop {
             return Action::None;
         }
         if app == App::Editor && self.save_button(r).contains(x, y) {
-            files.editor_key(Key::Control(b's'));
+            files.editor_key(Key::Control(b's'), self.editor_columns());
         }
         if app != App::Files {
             return Action::None;
@@ -646,45 +651,16 @@ impl Desktop {
         fb.rect(r.x + 4 * s, r.y + 36 * s, r.w - 8 * s, 1, 52);
         let body = Rect::new(r.x + 8 * s, r.y + 41 * s, r.w - 16 * s, r.h - 56 * s);
         let body_fb = fb.clipped(body);
-        let columns = (body.w / (6 * s)).max(1);
+        let columns = self.editor_columns();
         let rows = (body.h / (10 * s)).max(1);
-        let mut positions = editor.text().iter().copied().enumerate().scan(
-            (0usize, 0usize),
-            |(line, col), (index, byte)| {
-                let position = (index, *line, *col, byte);
-                if byte == b'\n' || *col + 1 == columns {
-                    *line += 1;
-                    *col = 0;
-                } else {
-                    *col += 1;
-                }
-                Some(position)
-            },
-        );
-        let caret = if editor.cursor < editor.text().len() {
-            positions
-                .clone()
-                .nth(editor.cursor)
-                .map(|(_, row, col, _)| (row, col))
-                .unwrap_or_default()
-        } else {
-            positions
-                .clone()
-                .last()
-                .map_or((0, 0), |(_, line, col, byte)| {
-                    if byte == b'\n' || col + 1 == columns {
-                        (line + 1, 0)
-                    } else {
-                        (line, col + 1)
-                    }
-                })
-        };
-        let first = (caret.0 + 1).saturating_sub(rows);
-        for (_, row, col, byte) in &mut positions {
+        let positions = editor.visual_positions(columns);
+        let (caret_row, caret_col, _) = positions.clone().nth(editor.cursor).unwrap_or_default();
+        let first = (caret_row + 1).saturating_sub(rows);
+        for (row, col, byte) in positions {
             if row >= first + rows {
                 break;
             }
-            if row >= first && byte != b'\n' {
+            if let Some(byte) = byte.filter(|&byte| row >= first && byte != b'\n') {
                 body_fb.text(
                     body.x + col * 6 * s,
                     body.y + (row - first) * 10 * s,
@@ -696,8 +672,8 @@ impl Desktop {
         }
         if self.active() == Some(App::Editor) {
             body_fb.rect(
-                body.x + caret.1 * 6 * s,
-                body.y + (caret.0 - first) * 10 * s + 8 * s,
+                body.x + caret_col * 6 * s,
+                body.y + (caret_row - first) * 10 * s + 8 * s,
                 5 * s,
                 1,
                 221,

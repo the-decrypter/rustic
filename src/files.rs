@@ -393,7 +393,7 @@ impl Files {
         }
     }
 
-    pub fn editor_key(&mut self, key: Key) {
+    pub fn editor_key(&mut self, key: Key, columns: usize) {
         if key == Key::Control(b's') {
             let Some(id) = self.editor.id else {
                 return;
@@ -415,7 +415,7 @@ impl Files {
                 Err(error) => error,
             };
         } else {
-            self.editor.edit(key);
+            self.editor.edit(key, columns);
         }
     }
 }
@@ -426,6 +426,7 @@ pub struct Editor {
     len: usize,
     limit: usize,
     pub cursor: usize,
+    preferred_column: Option<(usize, usize)>,
     pub dirty: bool,
     pub message: &'static [u8],
 }
@@ -438,6 +439,7 @@ impl Editor {
             len: 0,
             limit: FILE_BYTES,
             cursor: 0,
+            preferred_column: None,
             dirty: false,
             message: b"",
         }
@@ -456,38 +458,59 @@ impl Editor {
         &self.data[..self.len]
     }
 
-    fn edit(&mut self, key: Key) {
+    pub fn visual_positions(
+        &self,
+        columns: usize,
+    ) -> impl Iterator<Item = (usize, usize, Option<u8>)> + Clone + '_ {
+        self.text()
+            .iter()
+            .copied()
+            .map(Some)
+            .chain(core::iter::once(None))
+            .scan((0, 0), move |(row, column), byte| {
+                let position = (*row, *column, byte);
+                if byte == Some(b'\n') || *column + 1 == columns {
+                    *row += 1;
+                    *column = 0;
+                } else {
+                    *column += 1;
+                }
+                Some(position)
+            })
+    }
+
+    fn move_by_row(&mut self, columns: usize, step: isize) {
+        let Some((row, column, _)) = self.visual_positions(columns).nth(self.cursor) else {
+            return;
+        };
+        let goal = self
+            .preferred_column
+            .filter(|&(width, _)| width == columns)
+            .map_or(column, |(_, column)| column);
+        self.preferred_column = Some((columns, goal));
+        let Some(target) = row.checked_add_signed(step) else {
+            return;
+        };
+        let next = self
+            .visual_positions(columns)
+            .enumerate()
+            .skip_while(|(_, (row, _, _))| *row < target)
+            .take_while(|(_, (row, column, _))| *row == target && *column <= goal)
+            .last();
+        if let Some((index, _)) = next {
+            self.cursor = index;
+        }
+    }
+
+    fn edit(&mut self, key: Key, columns: usize) {
+        if matches!(key, Key::Up | Key::Down) {
+            self.move_by_row(columns, if key == Key::Up { -1 } else { 1 });
+            return;
+        }
+        self.preferred_column = None;
         match key {
             Key::Left => self.cursor = self.cursor.saturating_sub(1),
             Key::Right => self.cursor = (self.cursor + 1).min(self.len),
-            Key::Up | Key::Down => {
-                let before = &self.data[..self.cursor];
-                let start = before
-                    .iter()
-                    .rposition(|&byte| byte == b'\n')
-                    .map_or(0, |i| i + 1);
-                let column = self.cursor - start;
-                if key == Key::Up && start > 0 {
-                    let end = start - 1;
-                    let start = self.data[..end]
-                        .iter()
-                        .rposition(|&byte| byte == b'\n')
-                        .map_or(0, |i| i + 1);
-                    self.cursor = (start + column).min(end);
-                } else if key == Key::Down {
-                    if let Some(newline) = self.data[self.cursor..self.len]
-                        .iter()
-                        .position(|&byte| byte == b'\n')
-                    {
-                        let start = self.cursor + newline + 1;
-                        let end = self.data[start..self.len]
-                            .iter()
-                            .position(|&byte| byte == b'\n')
-                            .map_or(self.len, |i| start + i);
-                        self.cursor = (start + column).min(end);
-                    }
-                }
-            }
             Key::Backspace if self.cursor > 0 => {
                 self.cursor -= 1;
                 self.delete();

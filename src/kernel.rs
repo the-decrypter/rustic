@@ -125,7 +125,7 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
                         let action = match desktop.active() {
                             Some(App::Files) => files.key(key),
                             Some(App::Editor) => {
-                                files.editor_key(key);
+                                files.editor_key(key, desktop.editor_columns());
                                 Action::None
                             }
                             Some(App::Terminal) => {

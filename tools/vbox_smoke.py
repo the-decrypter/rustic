@@ -8,6 +8,7 @@ import time
 
 from graphite_checks import Serial, boot, verify_creation, verify_pointer, verify_reopen, verify_snapshot
 from graphite_checks import LARGE_CONTENT, verify_large_edit, verify_large_open, verify_large_snapshot
+from graphite_checks import verify_migrated, verify_migrated_snapshot
 
 
 KEYS = {char: (code,) for row, first in (("qwertyuiop", 0x10), ("asdfghjkl", 0x1e), ("zxcvbnm", 0x2c))
@@ -96,6 +97,7 @@ def main():
     checks = parser.add_mutually_exclusive_group(required=True)
     checks.add_argument("--data-vdi", type=Path)
     checks.add_argument("--large-data-vdi", type=Path)
+    checks.add_argument("--migrated-data-vdi", type=Path)
     checks.add_argument("--boot-only", action="store_true")
     parser.add_argument("--output", type=Path, default=Path("build/vbox-smoke"))
     parser.add_argument("--external-program", action="store_true")
@@ -114,22 +116,29 @@ def main():
     with vm.running(output / "serial-first.log"):
         if args.large_data_vdi:
             verify_large_edit(vm)
+        elif args.migrated_data_vdi:
+            verify_migrated(vm)
         else:
             width, height = verify_creation(vm, output, external_program=args.external_program)
             verify_pointer(vm, width, height, output)
     with vm.running(output / "serial-reopen.log"):
         if args.large_data_vdi:
             verify_large_open(vm, len(LARGE_CONTENT) + 1)
+        elif args.migrated_data_vdi:
+            verify_migrated(vm, edited=True)
         else:
             verify_reopen(vm, output)
     raw = output / "snapshot.raw"
     if raw.exists():
         raise RuntimeError(f"Choose a new output directory. A disk snapshot exists at {raw}")
-    vdi = args.large_data_vdi or args.data_vdi
+    vdi = args.large_data_vdi or args.migrated_data_vdi or args.data_vdi
     vm.call("clonemedium", "disk", str(vdi.resolve()), str(raw), "--format", "RAW")
     if args.large_data_vdi:
         verify_large_snapshot(raw)
         print("Passed VirtualBox multi-sector file edit, executable and cold boot")
+    elif args.migrated_data_vdi:
+        verify_migrated_snapshot(raw)
+        print("Passed VirtualBox migrated file edit, executable and cold boot")
     else:
         verify_snapshot(raw)
         print("Passed VirtualBox boot, Files and editor, window controls, drag, resize, and VDI persistence across cold boots")

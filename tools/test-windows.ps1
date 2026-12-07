@@ -42,6 +42,12 @@ try {
     $stream.Write($marker, 0, $marker.Length)
 } finally { $stream.Dispose() }
 $seedHash = (Get-FileHash -LiteralPath $seed -Algorithm SHA256).Hash
+$migratedSeed = Join-Path $output 'migrated-program-data.raw'
+& $python.Source (Join-Path $PSScriptRoot 'migrate_data_disk.py') $seed $migratedSeed
+if ($LASTEXITCODE -ne 0) { throw 'The program data image could not be migrated.' }
+$migratedSeedHash = (Get-FileHash -LiteralPath $migratedSeed -Algorithm SHA256).Hash
+& $python.Source (Join-Path $PSScriptRoot 'test_data_migration.py') (Join-Path $output 'migration-check')
+if ($LASTEXITCODE -ne 0) { throw 'Data image migration checks failed.' }
 
 $largeText = Join-Path $output 'big.txt'
 [IO.File]::WriteAllBytes($largeText, [Text.Encoding]::ASCII.GetBytes(("Rustic large file.`n" * 36)))
@@ -53,7 +59,7 @@ if ($LASTEXITCODE -ne 0) { throw 'The multi-sector example build failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'The multi-sector data image could not be created.' }
 $largeSeedHash = (Get-FileHash -LiteralPath $largeSeed -Algorithm SHA256).Hash
 
-$qemuArgs = @('--qemu', $qemuPath, '--ovmf', $ovmfPath, '--iso', $isoPath, '--output', (Join-Path $output 'qemu'), '--program-data', $seed, '--large-data', $largeSeed)
+$qemuArgs = @('--qemu', $qemuPath, '--ovmf', $ovmfPath, '--iso', $isoPath, '--output', (Join-Path $output 'qemu'), '--program-data', $seed, '--large-data', $largeSeed, '--migrated-data', $migratedSeed)
 if ($bootPath) { $qemuArgs += @('--boot-disk', $bootPath) }
 & $python.Source (Join-Path $PSScriptRoot 'smoke.py') @qemuArgs
 if ($LASTEXITCODE -ne 0) { throw 'The QEMU smoke suite failed.' }
@@ -67,6 +73,7 @@ function Invoke-VirtualBoxCheck($Mode, $Media) {
         $mediaArgs = switch ($Mode) {
             iso { @('-Iso', $Media, '-DataImage', $seed) }
             large { @('-Iso', $Media, '-DataImage', $largeSeed) }
+            migrated { @('-Iso', $Media, '-DataImage', $migratedSeed) }
             disk { @('-BootDisk', $Media) }
         }
         powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'virtualbox.ps1') `
@@ -77,6 +84,7 @@ function Invoke-VirtualBoxCheck($Mode, $Media) {
         [string[]]$testArgs = switch ($Mode) {
             iso { @('--data-vdi', $vdi, '--external-program') }
             large { @('--large-data-vdi', $vdi) }
+            migrated { @('--migrated-data-vdi', $vdi) }
             disk { @('--boot-only') }
         }
         $logFolder = if ($Mode -eq 'iso') { 'virtualbox' } else { "virtualbox-$Mode" }
@@ -96,6 +104,7 @@ function Invoke-VirtualBoxCheck($Mode, $Media) {
 
 Invoke-VirtualBoxCheck iso $isoPath
 Invoke-VirtualBoxCheck large $isoPath
+Invoke-VirtualBoxCheck migrated $isoPath
 if ($bootPath) { Invoke-VirtualBoxCheck disk $bootPath }
 
 $finalHash = (Get-FileHash -LiteralPath $isoPath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -104,7 +113,8 @@ if ($bootPath -and (Get-FileHash -LiteralPath $bootPath -Algorithm SHA256).Hash.
     throw 'The raw boot disk changed while tests were running.'
 }
 if ((Get-FileHash -LiteralPath $seed -Algorithm SHA256).Hash -ne $seedHash -or
-    (Get-FileHash -LiteralPath $largeSeed -Algorithm SHA256).Hash -ne $largeSeedHash) {
+    (Get-FileHash -LiteralPath $largeSeed -Algorithm SHA256).Hash -ne $largeSeedHash -or
+    (Get-FileHash -LiteralPath $migratedSeed -Algorithm SHA256).Hash -ne $migratedSeedHash) {
     throw 'The reusable program data image changed during testing.'
 }
 $evidence = Join-Path $output 'passed.json'

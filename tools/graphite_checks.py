@@ -522,3 +522,29 @@ def verify_large_snapshot(path: Path):
     _, kind, binary = entries[projects, b"zhost.elf"]
     if kind != 2 or len(binary) <= 480 or unpack_program_count(binary) != 2:
         raise RuntimeError("The multi-sector ELF was not persisted")
+
+
+def verify_migrated(vm, edited=False):
+    welcome = (Path(__file__).resolve().parent.parent / "assets" / "welcome.txt").read_bytes()
+    boot(vm)
+    vm.key("down")
+    vm.key("down")
+    vm.key("ret")
+    vm.serial.expect(f"files: opened file welcome.txt ({len(welcome) + int(edited)} bytes)")
+    if not edited:
+        vm.key("x")
+        vm.key("ctrl", "s")
+        vm.serial.expect(f"files: saved welcome.txt ({len(welcome) + 1} bytes)")
+        vm.key("f1")
+        vm.serial.expect("graphite: focused Terminal")
+        vm.type_fast("exec projects/zhost.elf\n")
+        vm.serial.expect("hello from Windows")
+        vm.serial.expect("user exit code 45")
+
+
+def verify_migrated_snapshot(path: Path):
+    welcome = (Path(__file__).resolve().parent.parent / "assets" / "welcome.txt").read_bytes()
+    entries = snapshot_entries(path, large=True)
+    _, kind, data = entries[0, b"welcome.txt"]
+    if kind != 2 or data != b"x" + welcome:
+        raise RuntimeError("The migrated volume did not persist the edit")

@@ -11,6 +11,7 @@ import time
 
 from graphite_checks import Serial, boot, verify_creation, verify_pointer, verify_reopen, verify_snapshot
 from graphite_checks import LARGE_CONTENT, verify_large_edit, verify_large_open, verify_large_snapshot
+from graphite_checks import verify_migrated, verify_migrated_snapshot
 from make_data_disk import create as create_data_disk
 
 
@@ -152,6 +153,7 @@ def main():
     parser.add_argument("--boot-disk", type=Path)
     parser.add_argument("--program-data", type=Path)
     parser.add_argument("--large-data", type=Path)
+    parser.add_argument("--migrated-data", type=Path)
     parser.add_argument("--output", type=Path, default=Path("build/smoke"))
     args = parser.parse_args()
     output = args.output.resolve()
@@ -200,6 +202,16 @@ def main():
             verify_large_open(vm, len(LARGE_CONTENT) + 1)
         verify_large_snapshot(large)
         print("Passed QEMU multi-sector file edit, executable and cold boot")
+    if args.migrated_data:
+        migrated = output / "migrated-data.raw"
+        with migrated.open("xb") as image:
+            image.write(args.migrated_data.read_bytes())
+        with running(args, output / "migrated-first", migrated) as vm:
+            verify_migrated(vm)
+        with running(args, output / "migrated-reopen", migrated) as vm:
+            verify_migrated(vm, edited=True)
+        verify_migrated_snapshot(migrated)
+        print("Passed QEMU migrated file edit, executable and cold boot")
     print("Passed QEMU boot, Files and editor, disk persistence and recovery, window controls, drag, resize, and session-only boot")
 
 

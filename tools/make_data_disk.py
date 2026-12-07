@@ -9,10 +9,16 @@ import struct
 SECTOR = 512
 CAPACITY = 32
 NAME_BYTES = 24
+MARKERS = (b"RUSTIC-DATA-IDE-V1", b"RUSTIC-DATA-IDE-V2")
+BANKS = ((1, 34), (256, 321))
+
+
+def valid_name(name):
+    return name == name.strip() and name not in (".", "..") and re.fullmatch(r"[A-Za-z0-9 ._-]{1,24}", name)
 
 
 def encode_entry(record_bytes, kind, parent, name, data=b""):
-    if name != name.strip() or name in (".", "..") or not re.fullmatch(r"[A-Za-z0-9 ._-]{1,24}", name):
+    if not valid_name(name):
         raise ValueError(f"Invalid Rustic name {name!r}")
     limit = record_bytes - 8 - NAME_BYTES
     if len(data) > limit:
@@ -59,22 +65,36 @@ def snapshot(files, record_bytes=SECTOR):
             parent = directories[prefix]
         add(2, parent, name, source.read_bytes())
 
-    body = b"".join(entries).ljust(CAPACITY * record_bytes, b"\0")
-    sequence = struct.pack("<Q", 1)
+    return encode_snapshot(entries, record_bytes, sequence=1)
+
+
+def snapshot_checksum(sequence, body):
     checksum = 0x811c9dc5
     for byte in sequence + body:
         checksum = ((checksum ^ byte) * 0x01000193) & 0xffffffff
+    return checksum
+
+
+def encode_snapshot(entries, record_bytes, sequence):
+    body = b"".join(entries).ljust(CAPACITY * record_bytes, b"\0")
+    sequence = struct.pack("<Q", sequence)
+    checksum = snapshot_checksum(sequence, body)
     return (b"RUSTVOL1" + sequence + struct.pack("<I", checksum)).ljust(SECTOR, b"\0") + body
+
+
+def write_image(path, layout, snapshots=()):
+    with path.open("xb") as stream:
+        stream.truncate(4 * 1024 * 1024)
+        stream.write(MARKERS[layout])
+        for bank, contents in zip(BANKS[layout], snapshots):
+            if contents is not None:
+                stream.seek(bank * SECTOR)
+                stream.write(contents)
 
 
 def create(path, files=(), large_files=False):
     contents = snapshot(files, 2 * SECTOR if large_files else SECTOR) if files else None
-    with path.open("xb") as stream:
-        stream.truncate(4 * 1024 * 1024)
-        stream.write(b"RUSTIC-DATA-IDE-V2" if large_files else b"RUSTIC-DATA-IDE-V1")
-        if contents:
-            stream.seek((256 if large_files else 1) * SECTOR)
-            stream.write(contents)
+    write_image(path, int(large_files), (contents,))
 
 
 if __name__ == "__main__":

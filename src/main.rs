@@ -2,6 +2,7 @@
 #![no_std]
 
 mod boot;
+mod browser;
 mod disk;
 mod elf;
 mod files;

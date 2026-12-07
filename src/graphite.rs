@@ -49,6 +49,7 @@ pub struct Desktop {
     pressed: bool,
     pointer: bool,
     drag: Option<Drag>,
+    pub browser: crate::browser::Browser,
 }
 
 impl Desktop {
@@ -67,6 +68,7 @@ impl Desktop {
             pressed: false,
             pointer,
             drag: None,
+            browser: crate::browser::Browser::new(),
         }
     }
 
@@ -75,6 +77,16 @@ impl Desktop {
     }
     pub fn active(&self) -> Option<App> {
         self.windows.active()
+    }
+    pub fn key_damage(&self, key: Key) -> Rect {
+        if self.active() == Some(App::Browser)
+            && self.browser.editing()
+            && matches!(key, Key::Character(_) | Key::Backspace | Key::Control(b'l'))
+        {
+            let r = self.windows.window(App::Browser).rect;
+            return Rect::new(r.x, r.y + 35 * self.s, r.w, 19 * self.s);
+        }
+        self.active_rect()
     }
     pub fn active_rect(&self) -> Rect {
         self.active()
@@ -85,15 +97,22 @@ impl Desktop {
         (window.state == State::Visible).then_some(window.rect)
     }
 
-    pub fn action(&mut self, action: Action) {
+    pub fn action(&mut self, action: Action, files: &Files) {
         match action {
+            Action::Browse(id) => {
+                let entry = files.storage.entry(id);
+                self.browser.local(entry.name(), entry.data());
+                self.show(App::Browser);
+            }
             Action::ShowText => self.windows.show(App::Editor),
             Action::CloseText => self.windows.close(App::Editor),
             Action::None | Action::Launch(_) => {}
         }
     }
 
-    pub fn fit_apps(&self, files: &mut Files) {
+    pub fn fit_apps(&mut self, files: &mut Files) {
+        self.browser
+            .fit(self.windows.window(App::Browser).rect, self.s);
         files.fit(self.files_rows());
         if self.rect(App::Editor).is_some() {
             files.editor.fit_view(self.editor_view());
@@ -125,6 +144,7 @@ impl Desktop {
 
     pub fn shortcut(&mut self, key: Key, files: &mut Files) -> bool {
         match key {
+            Key::Control(b'b') => self.show(App::Browser),
             Key::ShowTerminal => self.show(App::Terminal),
             Key::ShowFiles => self.show(App::Files),
             Key::Cycle => {
@@ -240,13 +260,14 @@ impl Desktop {
     fn click(&mut self, files: &mut Files) -> Action {
         let (x, y, s) = (self.x, self.y, self.s);
         for app in App::ALL {
-            if app == App::Editor && self.windows.window(app).state == State::Closed {
-                continue;
-            }
             if self.dock_button(app).contains(x, y) {
                 if self.active() == Some(app) {
                     self.minimize(app);
                 } else {
+                    if app == App::Editor && files.editor.id.is_none() {
+                        self.show(App::Files);
+                        return files.launch_editor();
+                    }
                     self.show(app);
                 }
                 return Action::None;
@@ -293,6 +314,9 @@ impl Desktop {
         }
         if app == App::Editor && self.save_button(r).contains(x, y) {
             files.editor_key(Key::Control(b's'), self.editor_view());
+        }
+        if app == App::Browser {
+            self.browser.click(r, x, y, s, &files.storage);
         }
         if app != App::Files {
             return Action::None;
@@ -378,6 +402,7 @@ impl Desktop {
             match app {
                 App::Files => self.files(&inner, window.rect, files),
                 App::Terminal => self.terminal(&inner, window.rect, history, line),
+                App::Browser => self.browser.draw(&inner, window.rect, self.s),
                 App::Editor => self.editor(&inner, window.rect, files),
             }
         }
@@ -421,54 +446,29 @@ impl Desktop {
 
     fn dock_button(&self, app: App) -> Rect {
         let s = self.s;
-        let count = if self.windows.window(App::Editor).state == State::Closed {
-            2
-        } else {
-            3
-        };
-        let x = self.fb.width.saturating_sub((count * 25 + 5) * s) / 2;
+        let width = 57 * s;
         Rect::new(
-            x + (3 + app as usize * 25) * s,
+            self.fb.width.saturating_sub(width * 4) / 2 + app as usize * width,
             self.fb.height.saturating_sub(29 * s),
-            22 * s,
+            width - 2 * s,
             21 * s,
         )
     }
-
     fn dock(&self, fb: &Framebuffer) {
         let s = self.s;
-        let left = self.dock_button(App::Files);
-        let right = if self.windows.window(App::Editor).state == State::Closed {
-            self.dock_button(App::Terminal)
-        } else {
-            self.dock_button(App::Editor)
-        };
-        let dock = Rect::new(
-            left.x.saturating_sub(3 * s),
-            left.y.saturating_sub(3 * s),
-            right.right() - left.x + 6 * s,
-            27 * s,
-        );
-        fill(fb, dock, 31);
-        frame(fb, dock, 76);
-        for app in App::ALL
-            .into_iter()
-            .take(if right == self.dock_button(App::Terminal) {
-                2
-            } else {
-                3
-            })
-        {
+        for app in App::ALL {
             let r = self.dock_button(app);
-            fill(fb, r, if self.active() == Some(app) { 75 } else { 43 });
-            frame(fb, r, 89);
-            match app {
-                App::Files => folder_icon(fb, r.x + 5 * s, r.y + 6 * s, s, 193),
-                App::Terminal => fb.text(r.x + 5 * s, r.y + 6 * s, s, b">_", 210),
-                App::Editor => document_icon(fb, r.x + 7 * s, r.y + 5 * s, s, 193),
-            }
+            fill(fb, r, if self.active() == Some(app) { 67 } else { 38 });
+            frame(fb, r, 86);
+            let label: &[u8] = match app {
+                App::Files => b"Files",
+                App::Terminal => b"Terminal",
+                App::Editor => b"Editor",
+                App::Browser => b"Browser",
+            };
+            fb.text(r.x + 4 * s, r.y + 7 * s, s, label, 226);
             if self.windows.window(app).state != State::Closed {
-                fb.rect(r.x + 10 * s, r.bottom() + 1, 2 * s, 1, 205);
+                fb.rect(r.x + 4 * s, r.bottom() - 2 * s, 10 * s, s, 184);
             }
         }
     }

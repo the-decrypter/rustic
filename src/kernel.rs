@@ -104,13 +104,21 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
     };
     machine::log(format_args!("graphite: ps/2 {input_mode}\n"));
     let mut shell = Shell::new(info, frames, timer_online, user_ready);
-    if let Some(desktop) = &desktop {
+    if let Some(desktop) = &mut desktop {
         desktop.fit_apps(&mut files);
         desktop.render(desktop.full(), &files, &shell.history, shell.line());
     }
     machine::log(format_args!("rustic kernel: input ready\n> "));
 
     loop {
+        if let Some(desktop) = &mut desktop
+            && desktop.browser.poll()
+        {
+            desktop.fit_apps(&mut files);
+            if let Some(rect) = desktop.rect(App::Browser) {
+                desktop.render(rect, &files, &shell.history, shell.line());
+            }
+        }
         if let Some(event) = input.poll() {
             if let Some(desktop) = &mut desktop {
                 let (damage, action) = match event {
@@ -127,6 +135,10 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
                                 files.editor_key(key, desktop.editor_view());
                                 Action::None
                             }
+                            Some(App::Browser) => {
+                                desktop.browser.key(key, &files.storage);
+                                Action::None
+                            }
                             Some(App::Terminal) => {
                                 shell.handle(key, &mut files);
                                 Action::None
@@ -134,7 +146,7 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
                             None => continue,
                         };
                         let damage = if action == Action::None && !refresh_files {
-                            desktop.active_rect()
+                            desktop.key_damage(key)
                         } else {
                             desktop.full()
                         };
@@ -150,7 +162,7 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
                     let message = core::str::from_utf8(files.message).unwrap_or_default();
                     machine::log(format_args!("files: {message}\n"));
                 } else {
-                    desktop.action(action);
+                    desktop.action(action, &files);
                 }
                 desktop.fit_apps(&mut files);
                 desktop.render(damage, &files, &shell.history, shell.line());

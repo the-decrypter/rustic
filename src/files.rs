@@ -7,6 +7,7 @@ pub enum Action {
     ShowText,
     CloseText,
     Launch(Id),
+    Browse(Id),
 }
 
 #[derive(Clone, Copy)]
@@ -244,6 +245,30 @@ impl Files {
         Action::None
     }
 
+    pub fn launch_editor(&mut self) -> Action {
+        if self.editor.id.is_some() {
+            return Action::ShowText;
+        }
+        let existing = self.storage.children(ROOT).find(|&id| {
+            self.storage
+                .entry(id)
+                .name()
+                .eq_ignore_ascii_case(b"Notes.txt")
+        });
+        let result = match existing {
+            Some(id) if self.storage.entry(id).kind == Kind::File => Ok(id),
+            Some(_) => Err(b"Notes.txt is a folder" as &[u8]),
+            None => self.storage.create_file(ROOT, b"Notes.txt", b""),
+        };
+        match result {
+            Ok(id) => self.open(id),
+            Err(message) => {
+                self.message = message;
+                Action::None
+            }
+        }
+    }
+
     fn open(&mut self, id: Id) -> Action {
         match self.storage.entry(id).kind {
             Kind::Folder => {
@@ -252,6 +277,11 @@ impl Files {
             }
             Kind::File => {
                 let name = self.storage.entry(id).name();
+                if name.rsplit(|&c| c == b'.').next().is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case(b"html") || ext.eq_ignore_ascii_case(b"htm")
+                }) {
+                    return Action::Browse(id);
+                }
                 if name[name.len().saturating_sub(4)..].eq_ignore_ascii_case(b".elf") {
                     return Action::Launch(id);
                 }

@@ -244,6 +244,17 @@ def verify_creation(vm, output, persistent=True, external_program=False):
     vm.serial.expect("graphite: minimized Files")
     vm.key("f2")
     vm.serial.expect("graphite: focused Files")
+    vm.key("ctrl", "b")
+    vm.serial.expect("graphite: focused Browser")
+    vm.screenshot(output / "graphite-browser.png")
+    vm.key("ctrl", "l")
+    vm.type_text("welcome.txt")
+    vm.key("ret")
+    vm.serial.expect("browser: opened local file (132 bytes)")
+    vm.key("f4")
+    vm.serial.expect("graphite: closed Browser")
+    vm.key("f2")
+    vm.serial.expect("graphite: focused Files")
     return png_size(start)
 
 

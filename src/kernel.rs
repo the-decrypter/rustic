@@ -146,6 +146,13 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
             _ => None,
         };
         let Some(key) = key else {
+            if shell.advance_jobs(&files.storage) {
+                if let Some(desktop) = &desktop {
+                    if let Some(rect) = desktop.rect(App::Terminal) {
+                        desktop.render(rect, &files, &shell.history, shell.line());
+                    }
+                }
+            }
             machine::idle(timer_online, input.interrupt_driven);
             continue;
         };
@@ -166,6 +173,7 @@ struct Shell {
     frames: FramePool,
     timer_online: bool,
     user_ready: bool,
+    jobs: Option<crate::scheduler::Queue>,
 }
 
 impl Shell {
@@ -178,6 +186,7 @@ impl Shell {
             frames,
             timer_online,
             user_ready,
+            jobs: None,
         };
         shell.record(format_args!("rustic first light"));
         shell.record(format_args!("type help for commands"));
@@ -250,7 +259,7 @@ impl Shell {
                     "uptime" => self.record(format_args!("interrupt timer unavailable")),
                     "run" | "guard" | "limit" => self.run_user(input.trim(), storage),
                     "sample" => self.write_sample(storage),
-                    "jobs" => self.run_jobs(storage),
+                    "jobs" => self.queue_jobs(),
                     "exec" => self.record(format_args!("exec <path>")),
                     command if command.starts_with("exec ") => {
                         self.exec_file(storage, command[5..].trim())
@@ -324,12 +333,22 @@ impl Shell {
         }
     }
 
-    fn run_jobs(&mut self, storage: &Storage) {
+    fn queue_jobs(&mut self) {
         if !self.user_ready || !self.timer_online {
             self.record(format_args!("user mode or runtime timer unavailable"));
-            return;
+        } else if self.jobs.is_some() {
+            self.record(format_args!("jobs are already running"));
+        } else {
+            self.jobs = Some(crate::scheduler::Queue::new());
+            self.record(format_args!("background jobs queued"));
         }
-        let jobs = crate::scheduler::run(storage);
+    }
+
+    fn advance_jobs(&mut self, storage: &Storage) -> bool {
+        let Some(jobs) = self.jobs.as_mut().and_then(|queue| queue.step(storage)) else {
+            return false;
+        };
+        self.jobs = None;
         for (index, result) in jobs.into_iter().enumerate() {
             let id = index + 1;
             if let Some(status) = result {
@@ -338,6 +357,7 @@ impl Shell {
                 self.record(format_args!("task {id} reached the slice limit"));
             }
         }
+        true
     }
 }
 

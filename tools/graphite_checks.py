@@ -122,9 +122,15 @@ def verify_creation(vm, output, persistent=True):
     verify_elf_launch(vm)
     vm.type_text("jobs")
     vm.key("ret")
-    switches = vm.serial.expect_pattern(rb"(?s)jobs: task 1 preempted.*jobs: task 2 preempted.*jobs: complete").group(0)
-    if b"jobs: task 1 exited 41" not in switches or b"jobs: task 2 exited 42" not in switches:
-        raise RuntimeError(f"Both tasks must resume and exit with their own state: {switches!r}")
+    vm.serial.expect("background jobs queued")
+    vm.key("f2")
+    switches = vm.serial.expect_pattern(rb"(?s).*?jobs: complete").group(0)
+    for marker in (b"jobs: task 1 preempted", b"jobs: task 2 preempted", b"graphite: focused Files",
+                   b"jobs: task 1 exited 41", b"jobs: task 2 exited 42"):
+        if marker not in switches:
+            raise RuntimeError(f"Missing progress between task slices: {marker!r} in {switches!r}")
+    vm.key("f1")
+    vm.serial.expect("graphite: focused Terminal")
     vm.screenshot(output / "graphite-windows.png")
 
     vm.key("f3")

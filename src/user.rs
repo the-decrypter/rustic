@@ -239,7 +239,7 @@ global_asm!(
     ".globl rustic_job_start", ".globl rustic_job_end",
     "rustic_job_start:",
     "mov r12, rcx", "lea r13, [rcx + 40]", "movabs rbx, {file_name}", "mov [rbx], rcx",
-    "mov eax, 6", "int 0x80", "lea r14, [rax + 5]",
+    "mov eax, 6", "int 0x80", "lea r14, [rax + 90]",
     "9:", "pause", "mov eax, 6", "int 0x80", "cmp rax, r14", "jb 9b",
     "cmp [rbx], r12", "jne 10f", "mov rcx, r13", "mov eax, 1", "int 0x80", "ud2",
     "10:", "mov ecx, 2", "mov eax, 1", "int 0x80", "ud2",

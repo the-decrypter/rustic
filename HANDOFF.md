@@ -1,6 +1,6 @@
 # Rustic Graphite handoff
 
-Graphite v0.15.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, interrupt-driven input, an ELF loader with read-only file access, and a bounded background user task queue.
+Graphite v0.16.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, interrupt-driven input, an ELF loader with read-only file access, and a bounded background user task queue.
 
 ## Implementation
 
@@ -44,7 +44,7 @@ The [README](README.md) has the build and test commands. The smoke runs write se
 
 Both VM suites verify terminal output and exit code 91, a rejected syscall buffer, a user-mode page fault when a built-in probe reads mapped supervisor memory, and a runtime interrupt that stops a spinning user task. The `sample` and `exec` checks verify loading a persisted two-segment ELF file, reading part of a document into a data page, rejecting writes into executable memory, and rejecting a closed descriptor. A second launch of the sample verifies the data page was reinitialized. QEMU also executed a persisted v0.11.0 single-segment sample on the new kernel.
 
-The `jobs` smoke check requires both built-in tasks to be interrupted and then exit with their own expected result. The tasks check their saved writable data after resuming. The test also switches focus to Files before the queue completes. The `bg demo.elf` check observes preemption while the sample has an open descriptor and then verifies its output from both sides of the pause and its exit code.
+The `jobs` smoke check requires both built-in tasks to be interrupted and then exit with their own expected result. The tasks check their saved writable data after resuming. The test also switches focus to Files before the queue completes. The `bg demo.elf` check observes preemption while the sample has an open descriptor and then verifies its output from both sides of the pause and its exit code. The same stored program is also launched through Files, with its result verified in the terminal output.
 
 The Windows gate also tests booting from a GPT disk without a DVD when given a boot image. The QEMU check reopens a file from the separate Rustic data disk. The VirtualBox check converts the raw boot image to a VDI, boots it, and opens a folder in Files with a separate data VDI attached. The boot image has primary and backup GPT tables and a FAT32 EFI system partition. [UEFI media access specification](https://uefi.org/specs/UEFI/2.11/13_Protocols_Media_Access.html)
 

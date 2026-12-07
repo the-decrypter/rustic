@@ -6,6 +6,7 @@ pub enum Action {
     None,
     ShowText,
     CloseText,
+    Launch(Id),
 }
 
 #[derive(Clone, Copy)]
@@ -222,8 +223,7 @@ impl Files {
             Kind::File => {
                 let name = self.storage.entry(id).name();
                 if name[name.len().saturating_sub(4)..].eq_ignore_ascii_case(b".elf") {
-                    self.message = b"use exec from terminal";
-                    return Action::None;
+                    return Action::Launch(id);
                 }
                 if self.editor.dirty && self.editor.id != Some(id) {
                     self.message = b"save the open note first";

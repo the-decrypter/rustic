@@ -108,9 +108,11 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
     loop {
         if let Some(event) = input.poll() {
             if let Some(desktop) = &mut desktop {
-                let damage = match event {
+                let (damage, action) = match event {
                     Event::Pointer(motion) => desktop.motion(motion, &mut files),
-                    Event::Key(key) if desktop.shortcut(key, &mut files) => desktop.full(),
+                    Event::Key(key) if desktop.shortcut(key, &mut files) => {
+                        (desktop.full(), Action::None)
+                    }
                     Event::Key(key) => {
                         let action = match desktop.active() {
                             Some(App::Files) => files.key(key),
@@ -124,14 +126,25 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
                             }
                             None => continue,
                         };
-                        desktop.action(action);
-                        if action == Action::None {
+                        let damage = if action == Action::None {
                             desktop.active_rect()
                         } else {
                             desktop.full()
-                        }
+                        };
+                        (damage, action)
                     }
                 };
+                if let Action::Launch(id) = action {
+                    let executable = files.storage.entry(id).data();
+                    files.message = match shell.queue_executable(executable) {
+                        Ok(()) => b"running. output in terminal",
+                        Err(message) => message.as_bytes(),
+                    };
+                    let message = core::str::from_utf8(files.message).unwrap_or_default();
+                    machine::log(format_args!("files: {message}\n"));
+                } else {
+                    desktop.action(action);
+                }
                 desktop.fit_files(&mut files);
                 desktop.render(damage, &files, &shell.history, shell.line());
             } else if let Event::Key(key) = event {
@@ -313,20 +326,28 @@ impl Shell {
             self.record(format_args!("executable file not found"));
             return;
         };
-        let Some(program) = crate::elf::load(bytes) else {
-            self.record(format_args!("unsupported or invalid ELF executable"));
-            return;
-        };
         if background {
-            if self.jobs.is_some() {
-                self.record(format_args!("jobs are already running"));
-                return;
+            if let Err(message) = self.queue_executable(bytes) {
+                self.record(format_args!("{message}"));
             }
-            self.jobs = Some(crate::scheduler::Queue::executable(program));
-            self.record(format_args!("background ELF queued"));
-        } else {
+        } else if let Some(program) = crate::elf::load(bytes) {
             self.report_user(user::Program::File(program), storage);
+        } else {
+            self.record(format_args!("unsupported or invalid ELF executable"));
         }
+    }
+
+    fn queue_executable(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
+        if !self.user_ready || !self.timer_online {
+            return Err("user mode or runtime timer unavailable");
+        }
+        let program = crate::elf::load(bytes).ok_or("unsupported or invalid ELF executable")?;
+        if self.jobs.is_some() {
+            return Err("jobs are already running");
+        }
+        self.jobs = Some(crate::scheduler::Queue::executable(program));
+        self.record(format_args!("background ELF queued"));
+        Ok(())
     }
 
     fn report_user(&mut self, program: user::Program<'_>, storage: &Storage) {

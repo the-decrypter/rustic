@@ -73,7 +73,7 @@ impl Desktop {
         match action {
             Action::ShowText => self.windows.show(App::Editor),
             Action::CloseText => self.windows.close(App::Editor),
-            Action::None => {}
+            Action::None | Action::Launch(_) => {}
         }
     }
 
@@ -148,7 +148,7 @@ impl Desktop {
         Rect::new(self.x, self.y, 12, 16)
     }
 
-    pub fn motion(&mut self, motion: Motion, files: &mut Files) -> Rect {
+    pub fn motion(&mut self, motion: Motion, files: &mut Files) -> (Rect, Action) {
         let old_cursor = self.cursor();
         self.pointer = true;
         self.x = self
@@ -172,12 +172,12 @@ impl Desktop {
                     ));
                 }
             }
-            return cursor_damage;
+            return (cursor_damage, Action::None);
         }
         if motion.left && !self.pressed {
             self.pressed = true;
-            self.click(files);
-            return self.full();
+            let action = self.click(files);
+            return (self.full(), action);
         }
         if let Some(drag) = self.drag {
             let before = self.windows.window(drag.app).rect;
@@ -189,12 +189,13 @@ impl Desktop {
                 drag.resize,
             );
             let after = self.windows.window(drag.app).rect;
-            return cursor_damage.union(shadow(before)).union(shadow(after));
+            let damage = cursor_damage.union(shadow(before)).union(shadow(after));
+            return (damage, Action::None);
         }
-        cursor_damage
+        (cursor_damage, Action::None)
     }
 
-    fn click(&mut self, files: &mut Files) {
+    fn click(&mut self, files: &mut Files) -> Action {
         let (x, y, s) = (self.x, self.y, self.s);
         for app in App::ALL {
             if app == App::Editor && self.windows.window(app).state == State::Closed {
@@ -206,11 +207,11 @@ impl Desktop {
                 } else {
                     self.show(app);
                 }
-                return;
+                return Action::None;
             }
         }
         let Some(app) = self.windows.hit(x, y) else {
-            return;
+            return Action::None;
         };
         if self.active() != Some(app) {
             self.show(app);
@@ -233,7 +234,7 @@ impl Desktop {
                     resize: false,
                 });
             }
-            return;
+            return Action::None;
         }
         if window.restore.is_none()
             && x >= r.right().saturating_sub(9 * s)
@@ -246,36 +247,35 @@ impl Desktop {
                 y,
                 resize: true,
             });
-            return;
+            return Action::None;
         }
         if app == App::Editor && self.save_button(r).contains(x, y) {
             files.editor_key(Key::Control(b's'));
         }
         if app != App::Files {
-            return;
+            return Action::None;
         }
         if self.home_button(r).contains(x, y) && files.prompt().is_none() {
             files.go(ROOT);
-            return;
+            return Action::None;
         }
         if self.up_button(r).contains(x, y) {
             files.parent();
-            return;
+            return Action::None;
         }
         for (button, _, action) in self.toolbar(r).chain(self.clipboard_buttons(r)) {
             if button.contains(x, y) {
                 if matches!(action, Command::Paste) && !files.can_paste() {
-                    return;
+                    return Action::None;
                 }
-                let effect = files.command(action);
-                self.action(effect);
-                return;
+                return files.command(action);
             }
         }
         let list = self.list_rect(r);
         if list.contains(x, y) {
             files.select((y - list.y) / (12 * s));
         }
+        Action::None
     }
 
     pub fn render(

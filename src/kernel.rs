@@ -291,13 +291,19 @@ impl Shell {
                         files,
                         "create.elf",
                         user::create_image(),
-                        b"\x08made.txtnative file from Rustic",
+                        b"\x08\x08\x17made.txtnative file from Rustic",
                     ),
                     "sample folder" => self.write_sample(
                         files,
                         "folder.elf",
                         user::create_image(),
-                        b"\x11projects/made.txtnative file from Rustic",
+                        b"\x08\x11\x17projects/made.txtnative file from Rustic",
+                    ),
+                    "sample update" => self.write_sample(
+                        files,
+                        "update.elf",
+                        user::create_image(),
+                        b"\x09\x11\x18projects/made.txtupdated by a native task",
                     ),
                     "jobs" => self.queue_jobs(),
                     "tasks" => self.list_tasks(),
@@ -408,19 +414,22 @@ impl Shell {
         if outcome.status != 0 {
             return;
         }
-        let Some(create) = &outcome.create else {
+        let Some(write) = &outcome.write else {
             return;
         };
-        match files.preserve_selection(|storage| create.commit(storage)) {
+        let replace = write.target().is_some();
+        match files.apply_program_write(write) {
             Ok(()) => {
-                let path = core::str::from_utf8(create.path())
+                let path = core::str::from_utf8(write.path())
                     .unwrap_or_default()
                     .trim_start_matches('/');
-                self.record(format_args!("program created /{path}"));
+                let verb = if replace { "updated" } else { "created" };
+                self.record(format_args!("program {verb} /{path}"));
             }
             Err(error) => {
                 let error = core::str::from_utf8(error).unwrap_or_default();
-                self.record(format_args!("program file create failed: {error}"));
+                let operation = if replace { "update" } else { "create" };
+                self.record(format_args!("program file {operation} failed: {error}"));
             }
         }
     }

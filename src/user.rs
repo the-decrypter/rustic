@@ -32,7 +32,7 @@ pub enum Program<'a> {
 
 pub struct Outcome {
     pub status: usize,
-    pub(crate) create: Option<user_files::PendingCreate>,
+    pub(crate) write: Option<user_files::PendingWrite>,
     output: [u8; OUTPUT_CAPACITY],
     len: usize,
 }
@@ -41,7 +41,7 @@ impl Outcome {
     pub(crate) fn new() -> Self {
         Self {
             status: 0,
-            create: None,
+            write: None,
             output: [0; OUTPUT_CAPACITY],
             len: 0,
         }
@@ -316,10 +316,11 @@ global_asm!(
     "rustic_create_program:",
     "mov eax, 8", "xor ecx, ecx", "mov edx, 8", "mov r8d, 23", "int 0x80",
     "cmp rax, -1", "jne 16f",
-    "movabs rcx, {file_name}", "movzx edx, byte ptr [rcx]", "inc rcx",
-    "mov eax, 8", "mov r8d, 23", "int 0x80",
+    "movabs rcx, {file_name}", "movzx r15d, byte ptr [rcx]",
+    "movzx edx, byte ptr [rcx + 1]", "movzx r8d, byte ptr [rcx + 2]", "add rcx, 3",
+    "mov eax, r15d", "int 0x80",
     "test rax, rax", "jnz 16f",
-    "mov eax, 8", "int 0x80", "cmp rax, -1", "jne 16f",
+    "mov eax, r15d", "int 0x80", "cmp rax, -1", "jne 16f",
     "mov eax, 6", "int 0x80", "lea r14, [rax + 35]",
     "15:", "pause", "mov eax, 6", "int 0x80", "cmp rax, r14", "jb 15b",
     "xor ecx, ecx", "jmp 17f",
@@ -547,7 +548,7 @@ pub fn run(program: Program<'_>, volume: &Storage) -> Outcome {
     drop(handles);
     Outcome {
         status,
-        create: files.take_create(),
+        write: files.take_write(),
         output: unsafe { addr_of!(OUTPUT).read() },
         len: unsafe { OUTPUT_LEN },
     }
@@ -590,7 +591,8 @@ extern "efiapi" fn syscall(first: usize, second: usize, third: usize, number: us
         5 => user_files::close(first),
         6 => crate::machine::ticks() as usize,
         7 => user_files::seek(first, second as isize, third),
-        8 => user_files::stage_create(first, second, third),
+        8 => user_files::stage_write(first, second, third, false),
+        9 => user_files::stage_write(first, second, third, true),
         _ => usize::MAX,
     }
 }

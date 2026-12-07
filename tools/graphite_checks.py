@@ -8,6 +8,7 @@ import time
 
 CONTENT = b"Rustic saves text."
 NATIVE_CONTENT = b"native file from Rustic"
+UPDATED_CONTENT = b"updated by a native task"
 VOLUME_NAME = "vm check"
 FINAL_NAME = "Renamed.txt"
 ARCHIVE = "archive"
@@ -189,6 +190,7 @@ def verify_creation(vm, output, persistent=True):
     vm.key("f4")
     vm.key("f1")
     vm.serial.expect("graphite: focused Terminal")
+    verify_native_update(vm, foreground)
     for command, markers in (("sample seek", ("created /seek.elf",)),
                              ("exec seek.elf", ("rustic.", "user exit code 43")),
                              ("bg seek.elf", ("background ELF queued", "rustic.", "task 1 exited 43"))):
@@ -278,6 +280,26 @@ def verify_native_create(vm):
     vm.serial.expect("user exit code 0")
 
 
+def verify_native_update(vm, foreground):
+    vm.type_fast("sample update\n")
+    vm.serial.expect("created /update.elf")
+    vm.type_fast("exec update.elf\n")
+    vm.serial.expect("program updated /projects/made.txt")
+    vm.serial.expect("user exit code 0")
+    vm.key("f2")
+    vm.serial.expect("graphite: focused Files")
+    vm.key("up")
+    vm.type_fast("\n\n")
+    result = vm.serial.expect_pattern(rb"(?s).*?jobs: complete").group(0)
+    check_job_roots(result, foreground)
+    markers = (b"user: file update staged", b"program updated /projects/made.txt",
+               b"program file update failed: file changed before update")
+    if [result.count(marker) for marker in markers] != [2, 1, 1]:
+        raise RuntimeError(f"Expected exactly one of the overlapping writes to commit: {result!r}")
+    vm.key("f1")
+    vm.serial.expect("graphite: focused Terminal")
+
+
 def verify_elf_launch(vm):
     for command, expected in (("exec welcome.txt", ("unsupported or invalid ELF executable",)),
                               ("sample", ("created /demo.elf",)),
@@ -362,7 +384,7 @@ def verify_reopen(vm, output):
     vm.serial.expect("files: opened folder projects")
     vm.key("down")
     vm.key("ret")
-    vm.serial.expect(f"files: opened file made.txt ({len(NATIVE_CONTENT)} bytes)")
+    vm.serial.expect(f"files: opened file made.txt ({len(UPDATED_CONTENT)} bytes)")
 
 
 def verify_pointer(vm, width, height, output):
@@ -429,7 +451,7 @@ def verify_snapshot(path: Path):
     if kind != 2 or contents != NATIVE_CONTENT:
         raise RuntimeError(f"The native program's file contents were not persisted: {contents!r}")
     _, kind, contents = entries[projects, b"made.txt"]
-    if kind != 2 or contents != NATIVE_CONTENT:
+    if kind != 2 or contents != UPDATED_CONTENT:
         raise RuntimeError(f"The native program's file was not persisted in its folder: {contents!r}")
 
 

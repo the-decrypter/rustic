@@ -2,7 +2,7 @@ use core::marker::PhantomData;
 use core::ptr::{addr_of, addr_of_mut, null};
 
 use crate::paging;
-use crate::storage::{FILE_BYTES, Storage, valid_name};
+use crate::storage::{FILE_BYTES, FileRevision, Storage, valid_name};
 
 const FIRST_FD: usize = 3;
 const HANDLE_COUNT: usize = 4;
@@ -28,24 +28,32 @@ impl Handle {
 static mut VOLUME: *const Storage = null();
 pub(crate) struct FileTable {
     handles: [Handle; HANDLE_COUNT],
-    create: Option<PendingCreate>,
+    write: Option<PendingWrite>,
 }
 
-pub(crate) struct PendingCreate {
+pub(crate) struct PendingWrite {
     path: [u8; PATH_BYTES],
     path_len: usize,
     bytes: [u8; FILE_BYTES],
     len: usize,
+    expected: Option<FileRevision>,
 }
 
-impl PendingCreate {
+impl PendingWrite {
     pub fn path(&self) -> &[u8] {
         &self.path[..self.path_len]
     }
 
     pub fn commit(&self, volume: &mut Storage) -> Result<(), &'static [u8]> {
-        volume.create_file_at(self.path(), &self.bytes[..self.len])?;
-        Ok(())
+        let data = &self.bytes[..self.len];
+        match self.expected {
+            Some(expected) => volume.replace_file_at(self.path(), expected, data),
+            None => volume.create_file_at(self.path(), data).map(|_| ()),
+        }
+    }
+
+    pub fn target(&self) -> Option<crate::storage::Id> {
+        self.expected.map(|revision| revision.id)
     }
 }
 
@@ -53,12 +61,12 @@ impl FileTable {
     pub fn new() -> Self {
         Self {
             handles: [Handle::EMPTY; HANDLE_COUNT],
-            create: None,
+            write: None,
         }
     }
 
-    pub fn take_create(&mut self) -> Option<PendingCreate> {
-        self.create.take()
+    pub fn take_write(&mut self) -> Option<PendingWrite> {
+        self.write.take()
     }
 }
 
@@ -172,7 +180,7 @@ pub fn seek(descriptor: usize, offset: isize, origin: usize) -> usize {
     target
 }
 
-pub fn stage_create(address: usize, path_len: usize, len: usize) -> usize {
+pub fn stage_write(address: usize, path_len: usize, len: usize, replace: bool) -> usize {
     if !(1..=PATH_BYTES).contains(&path_len) || len > FILE_BYTES {
         return usize::MAX;
     }
@@ -180,25 +188,34 @@ pub fn stage_create(address: usize, path_len: usize, len: usize) -> usize {
         return usize::MAX;
     };
     let files = unsafe { &mut *HANDLES };
-    let mut create = PendingCreate {
+    let mut write = PendingWrite {
         path: [0; PATH_BYTES],
         path_len,
         bytes: [0; FILE_BYTES],
         len,
+        expected: None,
     };
-    let path = &mut create.path[..path_len];
-    if files.create.is_some()
+    let path = &mut write.path[..path_len];
+    if files.write.is_some()
         || !paging::copy_user_bytes(address, path)
         || path.last() == Some(&b'/')
         || !path
             .split(|&byte| byte == b'/')
             .filter(|part| !part.is_empty())
             .all(valid_name)
-        || (len != 0 && !paging::copy_user_bytes(data_address, &mut create.bytes[..len]))
+        || (len != 0 && !paging::copy_user_bytes(data_address, &mut write.bytes[..len]))
     {
         return usize::MAX;
     }
-    files.create = Some(create);
-    crate::machine::log(format_args!("user: file creation staged\n"));
+    if replace {
+        let volume = unsafe { &*VOLUME };
+        let Some(revision) = volume.file_revision(path) else {
+            return usize::MAX;
+        };
+        write.expected = Some(revision);
+    }
+    files.write = Some(write);
+    let operation = if replace { "update" } else { "creation" };
+    crate::machine::log(format_args!("user: file {operation} staged\n"));
     0
 }

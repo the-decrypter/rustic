@@ -116,6 +116,23 @@ impl Files {
         result
     }
 
+    pub fn apply_program_write(
+        &mut self,
+        write: &crate::user_files::PendingWrite,
+    ) -> Result<(), &'static [u8]> {
+        let open_target = write.target().filter(|&id| self.editor.id == Some(id));
+        if open_target.is_some() && self.editor.dirty {
+            return Err(b"unsaved changes in Editor");
+        }
+        self.preserve_selection(|storage| write.commit(storage))?;
+        if let Some(id) = open_target {
+            let cursor = self.editor.cursor;
+            self.editor.load(id, &self.storage);
+            self.editor.cursor = cursor.min(self.editor.len);
+        }
+        Ok(())
+    }
+
     pub fn fit(&mut self, rows: usize) {
         self.selected = self.selected.min(self.listing().len.saturating_sub(1));
         let rows = rows.max(1);

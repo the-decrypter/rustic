@@ -116,8 +116,15 @@ fn checksum(mut hash: u32, bytes: &[u8]) -> u32 {
 
 pub struct Storage {
     entries: [Entry; ENTRIES],
+    revisions: [u64; ENTRIES],
     disk: Option<Disk>,
     checkpoint: Option<(usize, u64)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileRevision {
+    pub id: Id,
+    version: u64,
 }
 
 impl Storage {
@@ -125,6 +132,7 @@ impl Storage {
         let disk = Disk::probe();
         let mut storage = Self {
             entries: [Entry::EMPTY; ENTRIES],
+            revisions: [0; ENTRIES],
             disk,
             checkpoint: None,
         };
@@ -292,6 +300,26 @@ impl Storage {
     pub fn file_entry_at(&self, path: &[u8]) -> Option<&Entry> {
         let entry = self.entry(self.resolve(path)?);
         (entry.kind == Kind::File).then_some(entry)
+    }
+
+    pub fn file_revision(&self, path: &[u8]) -> Option<FileRevision> {
+        let id = self.resolve(path)?;
+        (self.entry(id).kind == Kind::File).then(|| FileRevision {
+            id,
+            version: self.revisions[id],
+        })
+    }
+
+    pub fn replace_file_at(
+        &mut self,
+        path: &[u8],
+        expected: FileRevision,
+        data: &[u8],
+    ) -> Result<(), &'static [u8]> {
+        if self.file_revision(path) != Some(expected) {
+            return Err(b"file changed before update");
+        }
+        self.write(expected.id, data)
     }
 
     fn resolve(&self, path: &[u8]) -> Option<Id> {
@@ -466,6 +494,7 @@ impl Storage {
             self.entries[id] = before;
             return Err(error);
         }
+        self.revisions[id] = self.revisions[id].wrapping_add(1);
         Ok(())
     }
 

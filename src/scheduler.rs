@@ -132,7 +132,7 @@ impl Queue {
             log(format_args!("jobs: task {id} exited {status}\n"));
         }
         self.jobs[index].take().map(|mut finished| {
-            finished.outcome.create = finished.files.take_create();
+            finished.outcome.write = finished.files.take_write();
             (id, finished.outcome)
         })
     }

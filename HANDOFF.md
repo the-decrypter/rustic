@@ -1,6 +1,6 @@
 # Rustic Graphite handoff
 
-Graphite v0.3.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0.
+Graphite v0.4.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has a legacy interrupt timer and halts the CPU between polling passes when that timer is available.
 
 ## Implementation
 
@@ -8,7 +8,7 @@ Graphite v0.3.0 boots Rustic’s original x86-64 kernel after UEFI handoff and o
 | --- | --- |
 | UEFI loader, GOP, boot memory map | `src/boot.rs` |
 | Kernel stack, polling loop, monitor terminal | `src/kernel.rs` |
-| Serial, keyboard and mouse PS/2 demultiplexing, IDT | `src/machine.rs` |
+| Serial, keyboard and mouse PS/2 demultiplexing, IDT, legacy IRQ timer | `src/machine.rs` |
 | Frame pool | `src/memory.rs` |
 | Window focus, stacking, movement, resize, maximize and visibility | `src/windows.rs` |
 | Software repaint, app shelf, title bars, pointer, and app drawing | `src/graphite.rs`, `src/framebuffer.rs` |
@@ -24,10 +24,10 @@ The VDI or raw data image is dedicated to Rustic. The IDE driver checks sector z
 
 The ISO was built on Windows with Rust 1.100.1 using `tools/build-windows.ps1`. Both QEMU 10.2.0 with OVMF and Oracle VirtualBox 7.2.22 ran on the same Windows host with 256 MiB of guest RAM. QEMU used a 1280 × 800 framebuffer. VirtualBox used 1024 × 768 with VBoxSVGA.
 
-The automated smoke tests exercise UEFI handoff, boot memory and the frame pool, Files navigation, file and folder creation, rename, delete confirmation, case-preserving text editing, and exact persisted contents across cold boots. They verify file copies, file moves, recursive folder copies, name collision protection, and rejection of a move into the source folder. They also test keyboard focus, window close, maximize, restore and minimize, pointer drag and resize, and framebuffer captures. The QEMU test additionally exercises recovery from a corrupted newest snapshot, boot without a data disk, and the fatal NMI path.
+The automated smoke tests exercise UEFI handoff, boot memory and the frame pool, Files navigation, file and folder creation, rename, delete confirmation, case-preserving text editing, and exact persisted contents across cold boots. They verify file copies, file moves, recursive folder copies, name collision protection, and rejection of a move into the source folder. They also test keyboard focus, window close, maximize, restore and minimize, pointer drag and resize, framebuffer captures, and a timer that advances across an idle interval. The QEMU test additionally exercises recovery from a corrupted newest snapshot, boot without a data disk, and the fatal NMI path.
 
 The [README](README.md) has the build and test commands. The smoke runs write serial logs and PNGs under their output directories.
 
 ## Scope
 
-This is a VM development build with three built-in windows, a limited text editor, and a small custom volume. It uses firmware-established paging and a single core, PS/2 polling, and a fatal common exception handler. Guest Additions, Windows host files and shared folders, general-purpose filesystems, user processes, an installer, Secure Boot signing, and physical hardware verification are pending. Licensing selection is pending.
+This is a VM development build with three built-in windows, a limited text editor, and a small custom volume. It uses firmware-established paging, a single core, PS/2 polling, and a fatal common exception handler. The 8259 PIC routes the 100 Hz PIT interrupt. Systems without the legacy timer path fall back to polling. Guest Additions, Windows host files and shared folders, general-purpose filesystems, user processes, an installer, Secure Boot signing, and physical hardware verification are pending. Licensing selection is pending.

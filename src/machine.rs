@@ -2,8 +2,16 @@ use core::arch::{asm, naked_asm};
 use core::fmt::{self, Write};
 use core::mem::size_of;
 use core::ptr::addr_of_mut;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 const COM1: u16 = 0x3f8;
+const PIC1: u16 = 0x20;
+const PIC2: u16 = 0xa0;
+const PIC1_VECTOR: usize = 0x20;
+const PIC2_VECTOR: usize = 0x28;
+const PIT_DIVISOR: u16 = 11932;
+pub const TIMER_HZ: u64 = 100;
+static TIMER_TICKS: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn out(port: u16, value: u8) {
     unsafe { asm!("out dx, al", in("dx") port, in("al") value, options(nomem, nostack)) }
@@ -92,17 +100,22 @@ static mut IDT: [Gate; 256] = [Gate {
 pub fn install_idt() {
     let selector: u16;
     unsafe { asm!("mov {0:x}, cs", out(reg) selector, options(nomem, nostack)) };
-    let handler = exception_entry as *const () as u64;
-    let gate = Gate {
-        offset_low: handler as u16,
-        selector,
-        flags: 0x8e00,
-        offset_middle: (handler >> 16) as u16,
-        offset_high: (handler >> 32) as u32,
-        reserved: 0,
-    };
     let table = addr_of_mut!(IDT).cast::<Gate>();
     for index in 0..256 {
+        let entry = match index {
+            PIC1_VECTOR => timer_entry as *const (),
+            0x27 | 0xff => spurious_entry as *const (),
+            0x2f => spurious_slave_entry as *const (),
+            _ => exception_entry as *const (),
+        } as u64;
+        let gate = Gate {
+            offset_low: entry as u16,
+            selector,
+            flags: 0x8e00,
+            offset_middle: (entry >> 16) as u16,
+            offset_high: (entry >> 32) as u32,
+            reserved: 0,
+        };
         unsafe { table.add(index).write(gate) };
     }
     let descriptor = IdtPointer {
@@ -110,6 +123,93 @@ pub fn install_idt() {
         base: table as u64,
     };
     unsafe { asm!("lidt [{}]", in(reg) &descriptor, options(readonly, nostack)) };
+}
+
+#[unsafe(naked)]
+extern "efiapi" fn timer_entry() {
+    naked_asm!(
+        "push rax",
+        "lock inc qword ptr [rip + {}]",
+        "mov al, 0x20",
+        "out 0x20, al",
+        "pop rax",
+        "iretq",
+        sym TIMER_TICKS,
+    );
+}
+
+#[unsafe(naked)]
+extern "efiapi" fn spurious_entry() {
+    naked_asm!("iretq");
+}
+
+#[unsafe(naked)]
+extern "efiapi" fn spurious_slave_entry() {
+    // A spurious slave interrupt still leaves the master's cascade line in service.
+    naked_asm!(
+        "push rax",
+        "mov al, 0x20",
+        "out 0x20, al",
+        "pop rax",
+        "iretq"
+    );
+}
+
+pub fn ticks() -> u64 {
+    TIMER_TICKS.load(Ordering::Relaxed)
+}
+
+pub fn start_timer() -> bool {
+    // Remap both 8259 PICs away from the architectural exception vectors.
+    let pic = |port, value| {
+        out(port, value);
+        out(0x80, 0);
+    };
+    pic(PIC1, 0x11);
+    pic(PIC2, 0x11);
+    pic(PIC1 + 1, PIC1_VECTOR as u8);
+    pic(PIC2 + 1, PIC2_VECTOR as u8);
+    pic(PIC1 + 1, 4);
+    pic(PIC2 + 1, 2);
+    pic(PIC1 + 1, 1);
+    pic(PIC2 + 1, 1);
+    pic(PIC1 + 1, 0xff);
+    pic(PIC2 + 1, 0xff);
+
+    // Program PIT channel zero for a periodic square-free rate generator.
+    out(0x43, 0x34);
+    let [low, high] = PIT_DIVISOR.to_le_bytes();
+    out(0x40, low);
+    out(0x40, high);
+    pic(PIC1 + 1, 0xfe);
+    unsafe { asm!("sti", options(nomem, nostack)) };
+
+    // A bounded check avoids halting forever if the platform lacks legacy IRQ routing.
+    let initial = ticks();
+    let start = unsafe { core::arch::x86_64::_rdtsc() };
+    while unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(start) < 500_000_000 {
+        if ticks().wrapping_sub(initial) >= 2 {
+            return true;
+        }
+        core::hint::spin_loop();
+    }
+    unsafe { asm!("cli", options(nomem, nostack)) };
+    pic(PIC1 + 1, 0xff);
+    false
+}
+
+pub fn idle(timer_online: bool) {
+    let status = input(0x64);
+    if status != 0xff && status & 1 != 0 {
+        return;
+    }
+    if timer_online {
+        unsafe { asm!("hlt", options(nomem, nostack)) };
+    } else {
+        for _ in 0..1024 {
+            core::hint::spin_loop();
+        }
+    }
 }
 
 #[unsafe(naked)]

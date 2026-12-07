@@ -57,7 +57,16 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
         Desktop::new(framebuffer, pointer)
     });
     let mut files = Files::new();
-    let mut shell = Shell::new(info, frames);
+    let timer_online = machine::start_timer();
+    if timer_online {
+        machine::log(format_args!(
+            "rustic kernel: {} hz interrupt timer ready\n",
+            machine::TIMER_HZ
+        ));
+    } else {
+        machine::log(format_args!("rustic kernel: interrupt timer unavailable\n"));
+    }
+    let mut shell = Shell::new(info, frames, timer_online);
     if let Some(desktop) = &desktop {
         desktop.fit_files(&mut files);
         desktop.render(desktop.full(), &files, &shell.history, shell.line());
@@ -105,9 +114,7 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
             _ => None,
         };
         let Some(key) = key else {
-            for _ in 0..1024 {
-                core::hint::spin_loop();
-            }
+            machine::idle(timer_online);
             continue;
         };
         shell.handle(key);
@@ -125,16 +132,18 @@ struct Shell {
     len: usize,
     info: BootInfo,
     frames: FramePool,
+    timer_online: bool,
 }
 
 impl Shell {
-    fn new(info: BootInfo, frames: FramePool) -> Self {
+    fn new(info: BootInfo, frames: FramePool, timer_online: bool) -> Self {
         let mut shell = Self {
             history: [[0; LINE_LEN]; HISTORY_LEN],
             input: [0; LINE_LEN - 2],
             len: 0,
             info,
             frames,
+            timer_online,
         };
         shell.record(format_args!("rustic first light"));
         shell.record(format_args!("type help for commands"));
@@ -176,7 +185,7 @@ impl Shell {
                 match input.trim() {
                     "" => {}
                     "help" => {
-                        self.record(format_args!("help  about  memory  clear"));
+                        self.record(format_args!("help about memory uptime clear"));
                         self.record(format_args!("f1 terminal  f2 files"));
                     }
                     "about" => self.record(format_args!(
@@ -192,6 +201,12 @@ impl Shell {
                         self.record(format_args!("{free} free kernel frames"));
                     }
                     "clear" => self.history.fill([0; LINE_LEN]),
+                    "uptime" if self.timer_online => {
+                        let ticks = machine::ticks();
+                        self.record(format_args!("uptime {} s", ticks / machine::TIMER_HZ));
+                        self.record(format_args!("timer ticks {ticks}"));
+                    }
+                    "uptime" => self.record(format_args!("interrupt timer unavailable")),
                     _ => self.record(format_args!("unknown command")),
                 }
                 machine::log(format_args!("> "));

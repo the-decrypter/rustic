@@ -1,6 +1,7 @@
 """Shared end-to-end checks for the QEMU and VirtualBox harnesses."""
 
 from pathlib import Path
+import re
 import struct
 import time
 
@@ -18,21 +19,24 @@ class Serial:
         self.offset = 0
 
     def expect(self, marker):
+        return self.expect_pattern(re.escape(marker.encode("ascii")))
+
+    def expect_pattern(self, pattern):
         deadline = time.monotonic() + 25
-        expected = marker.encode("ascii")
+        expected = re.compile(pattern)
         while time.monotonic() < deadline:
             try:
                 log = self.path.read_bytes() if self.path.exists() else b""
             except PermissionError:
                 log = b""
-            found = log.find(expected, self.offset)
-            if found >= 0:
-                self.offset = found + len(expected)
-                return
+            found = expected.search(log, self.offset)
+            if found:
+                self.offset = found.end()
+                return found
             if not self.alive():
-                raise RuntimeError(f"VM stopped before it logged {marker!r}")
+                raise RuntimeError(f"VM stopped before it logged {pattern!r}")
             time.sleep(0.1)
-        raise RuntimeError(f"Timed out waiting for {marker!r}. New serial output: {log[self.offset:]!r}")
+        raise RuntimeError(f"Timed out waiting for {pattern!r}. New serial output: {log[self.offset:]!r}")
 
 
 def png_size(data):
@@ -47,6 +51,7 @@ def boot(vm, persistent=True):
     vm.serial.expect("graphite: ps/2 pointer ready")
     vm.serial.expect("graphite: framebuffer")
     vm.serial.expect("files: data disk ready" if persistent else "files: session storage ready")
+    vm.serial.expect("rustic kernel: 100 hz interrupt timer ready")
     vm.serial.expect("rustic kernel: input ready")
 
 
@@ -101,7 +106,8 @@ def verify_creation(vm, output, persistent=True):
     vm.key("backspace")
     vm.type_text("p")
     vm.key("ret")
-    vm.serial.expect("help  about  memory  clear")
+    vm.serial.expect("help about memory uptime clear")
+    verify_timer(vm)
     vm.screenshot(output / "graphite-windows.png")
 
     vm.key("f3")
@@ -119,6 +125,18 @@ def verify_creation(vm, output, persistent=True):
     vm.key("f2")
     vm.serial.expect("graphite: focused Files")
     return png_size(start)
+
+
+def verify_timer(vm):
+    def sample():
+        vm.type_text("uptime")
+        vm.key("ret")
+        return int(vm.serial.expect_pattern(rb"timer ticks (\d+)\r?\n").group(1))
+    before = sample()
+    time.sleep(0.6)
+    after = sample()
+    if after - before < 35:
+        raise RuntimeError(f"Kernel clock advanced only {after - before} ticks while waiting")
 
 
 def verify_transfers(vm):

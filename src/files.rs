@@ -320,8 +320,8 @@ impl Files {
         match key {
             Key::Backspace | Key::Left => self.parent(),
             Key::Up => self.selected = self.selected.saturating_sub(1),
-            Key::Home => self.selected = 0,
-            Key::End => self.selected = self.listing().len.saturating_sub(1),
+            Key::Home | Key::DocumentHome => self.selected = 0,
+            Key::End | Key::DocumentEnd => self.selected = self.listing().len.saturating_sub(1),
             Key::PageUp => self.selected = self.selected.saturating_sub(rows),
             Key::PageDown => {
                 self.selected = (self.selected + rows).min(self.listing().len.saturating_sub(1))
@@ -567,6 +567,20 @@ impl Editor {
         match key {
             Key::Left => self.cursor = self.cursor.saturating_sub(1),
             Key::Right => self.cursor = (self.cursor + 1).min(self.len),
+            Key::Home => {
+                self.cursor = self.text()[..self.cursor]
+                    .iter()
+                    .rposition(|&byte| byte == b'\n')
+                    .map_or(0, |index| index + 1);
+            }
+            Key::End => {
+                self.cursor = self.text()[self.cursor..]
+                    .iter()
+                    .position(|&byte| byte == b'\n')
+                    .map_or(self.len, |offset| self.cursor + offset);
+            }
+            Key::DocumentHome => self.cursor = 0,
+            Key::DocumentEnd => self.cursor = self.len,
             Key::Backspace if self.cursor > 0 => {
                 self.cursor -= 1;
                 self.delete();

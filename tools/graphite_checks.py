@@ -14,7 +14,7 @@ NATIVE_CONTENT = b"native file from Rustic"
 UPDATED_CONTENT = b"updated by a native task"
 LARGE_PREFIX = b"a" * 100 + b"\nq\n"
 LARGE_CONTENT = LARGE_PREFIX + b"Rustic large file.\n" * 30
-LARGE_EDITED_BYTES = len(LARGE_CONTENT) + 3
+LARGE_EDITED_BYTES = len(LARGE_CONTENT) + 7
 VOLUME_NAME = "vm check"
 FINAL_NAME = "Renamed.txt"
 ARCHIVE = "archive"
@@ -524,6 +524,14 @@ def verify_large_edit(vm, output):
     vm.key("pgup")
     vm.key("pgdn")
     vm.key("z")
+    vm.key("home")
+    vm.key("h")
+    vm.key("end")
+    vm.key("e")
+    vm.key("ctrl", "home")
+    vm.key("s")
+    vm.key("ctrl", "end")
+    vm.key("t")
     vm.key("ctrl", "s")
     vm.serial.expect(f"files: saved big.txt ({LARGE_EDITED_BYTES} bytes)")
     vm.key("f1")
@@ -595,9 +603,13 @@ def verify_large_snapshot(path: Path, view):
     columns, rows = view
     insert_x = columns + 3
     insert_y = len(LARGE_PREFIX) + 4
-    insert_z = len(LARGE_PREFIX) + rows * len(b"Rustic large file.\n") + 5
-    expected = (LARGE_CONTENT[:insert_x] + b"x" + LARGE_CONTENT[insert_x:insert_y] + b"y"
-                + LARGE_CONTENT[insert_y:insert_z] + b"z" + LARGE_CONTENT[insert_z:])
+    line = b"Rustic large file.\n"
+    line_start = len(LARGE_PREFIX) + rows * len(line)
+    insert_z = line_start + 5
+    line_end = line_start + len(line) - 1
+    expected = (b"s" + LARGE_CONTENT[:insert_x] + b"x" + LARGE_CONTENT[insert_x:insert_y] + b"y"
+                + LARGE_CONTENT[insert_y:line_start] + b"h" + LARGE_CONTENT[line_start:insert_z]
+                + b"z" + LARGE_CONTENT[insert_z:line_end] + b"e" + LARGE_CONTENT[line_end:] + b"t")
     if kind != 2 or contents != expected:
         raise RuntimeError("A multi-sector edit was not persisted byte for byte")
     _, kind, binary = entries[projects, b"zhost.elf"]

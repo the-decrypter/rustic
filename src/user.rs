@@ -37,6 +37,14 @@ pub struct Outcome {
 }
 
 impl Outcome {
+    pub(crate) fn new() -> Self {
+        Self {
+            status: 0,
+            output: [0; OUTPUT_CAPACITY],
+            len: 0,
+        }
+    }
+
     pub fn output(&self) -> &str {
         core::str::from_utf8(&self.output[..self.len]).unwrap_or_default()
     }
@@ -167,7 +175,7 @@ global_asm!(
     ".globl rustic_disk_program",
     ".globl rustic_disk_program_end",
     "rustic_disk_program:",
-    "mov eax, 2",
+    "push 2", "pop rax",
     "lea rcx, [rip + 6f]",
     "mov edx, 16",
     "int 0x80",
@@ -198,6 +206,8 @@ global_asm!(
     "int 0x80",
     "cmp eax, 8",
     "jne 7f",
+    "push 6", "pop rax", "int 0x80", "lea r14, [rax + 30]",
+    "8:", "pause", "push 6", "pop rax", "int 0x80", "cmp rax, r14", "jb 8b",
     "mov eax, 4",
     "mov rcx, r12",
     "lea rdx, [r13 + 8]",
@@ -217,7 +227,7 @@ global_asm!(
     "int 0x80",
     "cmp rax, -1",
     "jne 7f",
-    "mov eax, 2",
+    "push 2", "pop rax",
     "mov rcx, r13",
     "mov edx, 18",
     "int 0x80",
@@ -304,10 +314,10 @@ pub(crate) struct Context {
 }
 
 impl Context {
-    pub fn new(argument: u64) -> Self {
+    pub fn new(argument: u64, offset: usize) -> Self {
         Self {
             rcx: argument,
-            rip: USER_CODE as u64,
+            rip: (USER_CODE + offset) as u64,
             cs: USER_CS as u64,
             rflags: 0x202,
             rsp: USER_STACK_TOP as u64,
@@ -317,10 +327,17 @@ impl Context {
     }
 }
 
-pub fn run_slice(context: &mut Context, volume: &Storage, ticks: u64) -> usize {
-    let handles = user_files::attach(volume);
+pub fn run_slice(
+    context: &mut Context,
+    volume: &Storage,
+    files: &mut user_files::FileTable,
+    outcome: &mut Outcome,
+    ticks: u64,
+) -> usize {
+    let scope = user_files::attach(volume, files);
     unsafe {
-        OUTPUT_LEN = 0;
+        addr_of_mut!(OUTPUT).write(outcome.output);
+        OUTPUT_LEN = outcome.len;
     }
     DEADLINE.store(
         crate::machine::ticks().saturating_add(ticks),
@@ -330,7 +347,12 @@ pub fn run_slice(context: &mut Context, volume: &Storage, ticks: u64) -> usize {
     PREEMPT_CONTEXT.store(context, Ordering::Release);
     let result = unsafe { resume(context) };
     PREEMPT_CONTEXT.store(null_mut(), Ordering::Release);
-    drop(handles);
+    drop(scope);
+    unsafe {
+        outcome.output = addr_of!(OUTPUT).read();
+        outcome.len = OUTPUT_LEN;
+    }
+    outcome.status = result;
     result
 }
 
@@ -391,7 +413,8 @@ pub fn run(program: Program<'_>, volume: &Storage) -> Outcome {
     }
     let deadline = crate::machine::ticks().saturating_add(crate::machine::TIMER_HZ / 2);
     DEADLINE.store(deadline, Ordering::Release);
-    let handles = user_files::attach(volume);
+    let mut files = user_files::FileTable::new();
+    let handles = user_files::attach(volume, &mut files);
     let status = unsafe { enter(USER_CODE + offset, USER_STACK_TOP, probe) };
     drop(handles);
     Outcome {

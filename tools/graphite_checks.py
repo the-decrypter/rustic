@@ -120,6 +120,13 @@ def verify_creation(vm, output, persistent=True):
         for marker in expected:
             vm.serial.expect(marker)
     verify_elf_launch(vm)
+    vm.type_text("bg demo.elf")
+    vm.key("ret")
+    vm.serial.expect("background ELF queued")
+    vm.serial.expect("jobs: task 1 preempted")
+    vm.serial.expect("hello from disk")
+    vm.serial.expect("Welcome to rustic.")
+    vm.serial.expect("task 1 exited 42")
     vm.type_text("jobs")
     vm.key("ret")
     vm.serial.expect("background jobs queued")

@@ -229,7 +229,7 @@ impl Shell {
                     "" => {}
                     "help" => {
                         self.record(format_args!("help about memory uptime input clear"));
-                        self.record(format_args!("run guard limit sample exec jobs"));
+                        self.record(format_args!("run guard limit sample exec bg jobs"));
                         self.record(format_args!("f1 terminal  f2 files"));
                     }
                     "about" => self.record(format_args!(
@@ -261,8 +261,12 @@ impl Shell {
                     "sample" => self.write_sample(storage),
                     "jobs" => self.queue_jobs(),
                     "exec" => self.record(format_args!("exec <path>")),
+                    "bg" => self.record(format_args!("bg <path>")),
                     command if command.starts_with("exec ") => {
-                        self.exec_file(storage, command[5..].trim())
+                        self.exec_file(storage, command[5..].trim(), false)
+                    }
+                    command if command.starts_with("bg ") => {
+                        self.exec_file(storage, command[3..].trim(), true)
                     }
                     _ => self.record(format_args!("unknown command")),
                 }
@@ -300,7 +304,7 @@ impl Shell {
         }
     }
 
-    fn exec_file(&mut self, storage: &Storage, path: &str) {
+    fn exec_file(&mut self, storage: &Storage, path: &str, background: bool) {
         if !self.user_ready || !self.timer_online {
             self.record(format_args!("user mode or runtime timer unavailable"));
             return;
@@ -313,7 +317,16 @@ impl Shell {
             self.record(format_args!("unsupported or invalid ELF executable"));
             return;
         };
-        self.report_user(user::Program::File(program), storage);
+        if background {
+            if self.jobs.is_some() {
+                self.record(format_args!("jobs are already running"));
+                return;
+            }
+            self.jobs = Some(crate::scheduler::Queue::executable(program));
+            self.record(format_args!("background ELF queued"));
+        } else {
+            self.report_user(user::Program::File(program), storage);
+        }
     }
 
     fn report_user(&mut self, program: user::Program<'_>, storage: &Storage) {
@@ -345,14 +358,16 @@ impl Shell {
     }
 
     fn advance_jobs(&mut self, storage: &Storage) -> bool {
-        let Some(jobs) = self.jobs.as_mut().and_then(|queue| queue.step(storage)) else {
+        if !self.jobs.as_mut().is_some_and(|queue| queue.step(storage)) {
             return false;
-        };
-        self.jobs = None;
-        for (index, result) in jobs.into_iter().enumerate() {
-            let id = index + 1;
-            if let Some(status) = result {
-                self.record(format_args!("task {id} exited {status}"));
+        }
+        let queue = self.jobs.take().expect("completed background queue");
+        for (id, outcome, finished) in queue.outcomes() {
+            for line in outcome.output().lines() {
+                self.record(format_args!("{line}"));
+            }
+            if finished {
+                self.record(format_args!("task {id} exited {}", outcome.status));
             } else {
                 self.record(format_args!("task {id} reached the slice limit"));
             }

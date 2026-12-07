@@ -4,7 +4,7 @@ use crate::storage::FILE_BYTES;
 
 const HEADER_BYTES: usize = 64;
 const PROGRAM_HEADER_BYTES: usize = 56;
-const SAMPLE_OFFSET: usize = 192;
+const SAMPLE_OFFSET: usize = HEADER_BYTES + 2 * PROGRAM_HEADER_BYTES;
 const DATA_MEMORY_BYTES: usize = 64;
 const IDENT: [u8; 7] = [0x7f, b'E', b'L', b'F', 2, 1, 1];
 

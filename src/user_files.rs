@@ -2,7 +2,7 @@ use core::marker::PhantomData;
 use core::ptr::{addr_of, addr_of_mut, null};
 
 use crate::paging;
-use crate::storage::Storage;
+use crate::storage::{FILE_BYTES, Storage};
 
 const FIRST_FD: usize = 3;
 const HANDLE_COUNT: usize = 4;
@@ -10,36 +10,47 @@ const PATH_BYTES: usize = 96;
 
 #[derive(Clone, Copy)]
 struct Handle {
-    bytes: *const u8,
+    bytes: [u8; FILE_BYTES],
+    open: bool,
     len: usize,
     cursor: usize,
 }
 
 impl Handle {
     const EMPTY: Self = Self {
-        bytes: null(),
+        bytes: [0; FILE_BYTES],
+        open: false,
         len: 0,
         cursor: 0,
     };
 }
 
 static mut VOLUME: *const Storage = null();
-static mut HANDLES: [Handle; HANDLE_COUNT] = [Handle::EMPTY; HANDLE_COUNT];
+pub(crate) struct FileTable([Handle; HANDLE_COUNT]);
+
+impl FileTable {
+    pub fn new() -> Self {
+        Self([Handle::EMPTY; HANDLE_COUNT])
+    }
+}
+
+static mut HANDLES: *mut FileTable = core::ptr::null_mut();
 
 pub struct Scope<'a> {
     _volume: PhantomData<&'a Storage>,
+    _handles: PhantomData<&'a mut FileTable>,
 }
 
-/// Keep the immutable storage borrow alive until the synchronous user task exits.
-/// The user process reaches these handles only through the non-reentrant syscall gate.
-pub fn attach(volume: &Storage) -> Scope<'_> {
+/// Keep both borrows alive while the task runs through the non-reentrant syscall gate.
+pub fn attach<'a>(volume: &'a Storage, handles: &'a mut FileTable) -> Scope<'a> {
     unsafe {
         assert!(addr_of!(VOLUME).read().is_null());
-        addr_of_mut!(HANDLES).write([Handle::EMPTY; HANDLE_COUNT]);
+        addr_of_mut!(HANDLES).write(handles);
         addr_of_mut!(VOLUME).write(volume);
     }
     Scope {
         _volume: PhantomData,
+        _handles: PhantomData,
     }
 }
 
@@ -47,7 +58,7 @@ impl Drop for Scope<'_> {
     fn drop(&mut self) {
         unsafe {
             addr_of_mut!(VOLUME).write(null());
-            addr_of_mut!(HANDLES).write([Handle::EMPTY; HANDLE_COUNT]);
+            addr_of_mut!(HANDLES).write(core::ptr::null_mut());
         }
     }
 }
@@ -66,15 +77,15 @@ pub fn open(path_address: usize, path_len: usize) -> usize {
     let Some(bytes) = volume.file_at(&path[..path_len]) else {
         return usize::MAX;
     };
-    let handles = unsafe { &mut *addr_of_mut!(HANDLES) };
-    let Some(index) = handles.iter().position(|handle| handle.bytes.is_null()) else {
+    let handles = unsafe { &mut (*HANDLES).0 };
+    let Some(index) = handles.iter().position(|handle| !handle.open) else {
         return usize::MAX;
     };
-    handles[index] = Handle {
-        bytes: bytes.as_ptr(),
-        len: bytes.len(),
-        cursor: 0,
-    };
+    let handle = &mut handles[index];
+    handle.bytes[..bytes.len()].copy_from_slice(bytes);
+    handle.len = bytes.len();
+    handle.cursor = 0;
+    handle.open = true;
     FIRST_FD + index
 }
 
@@ -83,8 +94,8 @@ fn slot(descriptor: usize) -> Option<*mut Handle> {
     if index >= HANDLE_COUNT {
         return None;
     }
-    let handle = unsafe { addr_of_mut!(HANDLES).cast::<Handle>().add(index) };
-    (!unsafe { handle.read() }.bytes.is_null()).then_some(handle)
+    let handle = unsafe { addr_of_mut!((*HANDLES).0).cast::<Handle>().add(index) };
+    unsafe { (*handle).open }.then_some(handle)
 }
 
 pub fn read(descriptor: usize, destination: usize, maximum: usize) -> usize {
@@ -96,7 +107,7 @@ pub fn read(descriptor: usize, destination: usize, maximum: usize) -> usize {
     if count == 0 {
         return 0;
     }
-    let bytes = unsafe { core::slice::from_raw_parts(handle.bytes.add(handle.cursor), count) };
+    let bytes = &handle.bytes[handle.cursor..handle.cursor + count];
     if !paging::write_user_bytes(destination, bytes) {
         return usize::MAX;
     }

@@ -2,11 +2,15 @@
 #![no_std]
 
 mod boot;
+mod disk;
+mod files;
 mod framebuffer;
 mod graphite;
 mod kernel;
 mod machine;
 mod memory;
+mod storage;
+mod windows;
 
 use core::ffi::c_void;
 use core::panic::PanicInfo;

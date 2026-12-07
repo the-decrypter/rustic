@@ -2,7 +2,7 @@ use core::ffi::c_void;
 use core::mem::size_of;
 use core::ptr::{addr_of_mut, null_mut, read_unaligned};
 
-use crate::framebuffer::{Framebuffer, PixelFormat};
+use crate::framebuffer::{Framebuffer, PixelFormat, Rect};
 use crate::memory::{FRAME_COUNT, PAGE_BYTES};
 
 type Status = usize;
@@ -150,6 +150,7 @@ unsafe fn graphics(services: &BootServices) -> Option<Framebuffer> {
         height,
         stride,
         format,
+        clip: Rect::new(0, 0, width, height),
     })
 }
 

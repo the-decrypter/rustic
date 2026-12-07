@@ -1,0 +1,408 @@
+use crate::machine::{Key, log};
+use crate::storage::{FILE_BYTES, Id, Kind, ROOT, Storage};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    None,
+    ShowText,
+    CloseText,
+}
+
+#[derive(Clone, Copy)]
+pub enum Command {
+    Open,
+    NewFile,
+    NewFolder,
+    Rename,
+    Remove,
+}
+
+#[derive(Clone, Copy)]
+enum PromptKind {
+    New(Kind),
+    Rename(Id),
+    Remove(Id),
+}
+
+struct Prompt {
+    kind: PromptKind,
+    name: [u8; 24],
+    len: usize,
+}
+
+pub struct Listing {
+    pub ids: [Id; 32],
+    pub len: usize,
+}
+
+pub struct Files {
+    pub storage: Storage,
+    pub folder: Id,
+    pub selected: usize,
+    pub scroll: usize,
+    prompt: Option<Prompt>,
+    pub message: &'static [u8],
+    pub editor: Editor,
+}
+
+impl Files {
+    pub fn new() -> Self {
+        Self {
+            storage: Storage::open(),
+            folder: ROOT,
+            selected: 0,
+            scroll: 0,
+            prompt: None,
+            message: b"",
+            editor: Editor::new(),
+        }
+    }
+
+    pub fn listing(&self) -> Listing {
+        let mut list = Listing {
+            ids: [ROOT; 32],
+            len: 0,
+        };
+        for id in self.storage.children(self.folder) {
+            list.ids[list.len] = id;
+            list.len += 1;
+        }
+        list.ids[..list.len].sort_unstable_by(|&a, &b| {
+            let a = self.storage.entry(a);
+            let b = self.storage.entry(b);
+            (a.kind == Kind::File)
+                .cmp(&(b.kind == Kind::File))
+                .then_with(|| {
+                    a.name()
+                        .iter()
+                        .map(u8::to_ascii_lowercase)
+                        .cmp(b.name().iter().map(u8::to_ascii_lowercase))
+                })
+        });
+        list
+    }
+
+    fn selected_id(&self) -> Option<Id> {
+        let list = self.listing();
+        list.ids[..list.len].get(self.selected).copied()
+    }
+
+    pub fn fit(&mut self, rows: usize) {
+        self.selected = self.selected.min(self.listing().len.saturating_sub(1));
+        let rows = rows.max(1);
+        self.scroll = self
+            .scroll
+            .min(self.selected)
+            .max((self.selected + 1).saturating_sub(rows));
+    }
+
+    pub fn select(&mut self, row: usize) {
+        let row = self.scroll + row;
+        if self.prompt.is_none() && row < self.listing().len {
+            self.selected = row;
+        }
+    }
+
+    fn find(&mut self, id: Id) {
+        let list = self.listing();
+        self.selected = list.ids[..list.len]
+            .iter()
+            .position(|&item| item == id)
+            .unwrap_or(0);
+    }
+
+    pub fn go(&mut self, folder: Id) {
+        self.folder = folder;
+        self.selected = 0;
+        self.scroll = 0;
+        self.message = b"";
+        self.prompt = None;
+        let name = core::str::from_utf8(self.storage.entry(folder).name()).unwrap_or_default();
+        log(format_args!("files: opened folder {name}\n"));
+    }
+
+    pub fn parent(&mut self) {
+        if self.folder != ROOT && self.prompt.is_none() {
+            let previous = self.folder;
+            self.go(self.storage.entry(previous).parent);
+            self.find(previous);
+        }
+    }
+
+    pub fn prompt(&self) -> Option<(&'static [u8], &[u8])> {
+        self.prompt.as_ref().map(|prompt| {
+            let label: &[u8] = match prompt.kind {
+                PromptKind::New(Kind::Folder) => b"new folder name",
+                PromptKind::New(_) => b"new file name",
+                PromptKind::Rename(_) => b"rename to",
+                PromptKind::Remove(_) => b"delete this item? y / n",
+            };
+            (label, &prompt.name[..prompt.len])
+        })
+    }
+
+    pub fn command(&mut self, command: Command) -> Action {
+        if self.prompt.is_some() {
+            return Action::None;
+        }
+        let selected = self.selected_id();
+        self.message = b"";
+        let kind = match command {
+            Command::Open => return selected.map_or(Action::None, |id| self.open(id)),
+            Command::NewFile => PromptKind::New(Kind::File),
+            Command::NewFolder => PromptKind::New(Kind::Folder),
+            Command::Rename => match selected {
+                Some(id) => PromptKind::Rename(id),
+                None => return Action::None,
+            },
+            Command::Remove => match selected {
+                Some(id) => PromptKind::Remove(id),
+                None => return Action::None,
+            },
+        };
+        let mut prompt = Prompt {
+            kind,
+            name: [0; 24],
+            len: 0,
+        };
+        if let PromptKind::Remove(id) = kind {
+            let name = self.storage.entry(id).name();
+            prompt.len = name.len();
+            prompt.name[..prompt.len].copy_from_slice(name);
+        }
+        self.prompt = Some(prompt);
+        Action::None
+    }
+
+    fn open(&mut self, id: Id) -> Action {
+        match self.storage.entry(id).kind {
+            Kind::Folder => {
+                self.go(id);
+                Action::None
+            }
+            Kind::File => {
+                if self.editor.dirty && self.editor.id != Some(id) {
+                    self.message = b"save the open note first";
+                    return Action::ShowText;
+                }
+                if self.editor.id != Some(id) {
+                    self.editor.load(id, &self.storage);
+                }
+                let name = core::str::from_utf8(self.storage.entry(id).name()).unwrap_or_default();
+                let size = self.storage.entry(id).data().len();
+                log(format_args!("files: opened file {name} ({size} bytes)\n"));
+                Action::ShowText
+            }
+            Kind::Empty => Action::None,
+        }
+    }
+
+    pub fn key(&mut self, key: Key) -> Action {
+        if let Some(mut prompt) = self.prompt.take() {
+            match (prompt.kind, key) {
+                (_, Key::Escape) | (PromptKind::Remove(_), Key::Character(b'n' | b'N')) => {
+                    return Action::None;
+                }
+                (PromptKind::Remove(id), Key::Character(b'y' | b'Y')) => return self.remove(id),
+                (PromptKind::Remove(_), _) => {}
+                (_, Key::Enter) => {
+                    let name = &prompt.name[..prompt.len];
+                    let result = match prompt.kind {
+                        PromptKind::New(kind) => self.storage.create(self.folder, name, kind),
+                        PromptKind::Rename(id) => self.storage.rename(id, name).map(|_| id),
+                        PromptKind::Remove(_) => unreachable!(),
+                    };
+                    match result {
+                        Ok(id) => {
+                            self.find(id);
+                            let message: &[u8] = if matches!(prompt.kind, PromptKind::Rename(_)) {
+                                b"renamed"
+                            } else {
+                                b"created"
+                            };
+                            self.message = message;
+                            let verb = core::str::from_utf8(message).unwrap_or_default();
+                            let name = core::str::from_utf8(name).unwrap_or_default();
+                            log(format_args!("files: {verb} {name}\n"));
+                            return Action::None;
+                        }
+                        Err(message) => self.message = message,
+                    }
+                }
+                (_, Key::Backspace) => prompt.len = prompt.len.saturating_sub(1),
+                (_, Key::Character(byte)) if prompt.len < prompt.name.len() => {
+                    prompt.name[prompt.len] = byte;
+                    prompt.len += 1;
+                }
+                _ => {}
+            }
+            self.prompt = Some(prompt);
+            return Action::None;
+        }
+        match key {
+            Key::Backspace | Key::Left => self.parent(),
+            Key::Up => self.selected = self.selected.saturating_sub(1),
+            Key::Down => {
+                self.selected = (self.selected + 1).min(self.listing().len.saturating_sub(1))
+            }
+            Key::Enter | Key::Right => return self.command(Command::Open),
+            Key::Control(b'n') => return self.command(Command::NewFile),
+            Key::NewFolder => return self.command(Command::NewFolder),
+            Key::Rename => return self.command(Command::Rename),
+            Key::Delete => return self.command(Command::Remove),
+            _ => {}
+        }
+        Action::None
+    }
+
+    fn remove(&mut self, id: Id) -> Action {
+        if self.editor.id == Some(id) && self.editor.dirty {
+            self.message = b"save the open note first";
+            return Action::None;
+        }
+        let was_open = self.editor.id == Some(id);
+        let mut name = [0; 24];
+        let len = self.storage.entry(id).name().len();
+        name[..len].copy_from_slice(self.storage.entry(id).name());
+        if let Err(message) = self.storage.remove(id) {
+            self.message = message;
+            return Action::None;
+        }
+        if was_open {
+            self.editor = Editor::new();
+        }
+        self.message = b"deleted";
+        let name = core::str::from_utf8(&name[..len]).unwrap_or_default();
+        log(format_args!("files: deleted {name}\n"));
+        if was_open {
+            Action::CloseText
+        } else {
+            Action::None
+        }
+    }
+
+    pub fn editor_key(&mut self, key: Key) {
+        if key == Key::Control(b's') {
+            let Some(id) = self.editor.id else {
+                return;
+            };
+            self.editor.message = match self.storage.write(id, &self.editor.data[..self.editor.len])
+            {
+                Ok(()) => {
+                    self.editor.dirty = false;
+                    let name =
+                        core::str::from_utf8(self.storage.entry(id).name()).unwrap_or_default();
+                    let len = self.editor.len;
+                    log(format_args!("files: saved {name} ({len} bytes)\n"));
+                    if self.storage.persistent() {
+                        b"saved to data disk"
+                    } else {
+                        b"saved for this session"
+                    }
+                }
+                Err(error) => error,
+            };
+        } else {
+            self.editor.edit(key);
+        }
+    }
+}
+
+pub struct Editor {
+    pub id: Option<Id>,
+    data: [u8; FILE_BYTES],
+    len: usize,
+    pub cursor: usize,
+    pub dirty: bool,
+    pub message: &'static [u8],
+}
+
+impl Editor {
+    fn new() -> Self {
+        Self {
+            id: None,
+            data: [0; FILE_BYTES],
+            len: 0,
+            cursor: 0,
+            dirty: false,
+            message: b"",
+        }
+    }
+
+    fn load(&mut self, id: Id, storage: &Storage) {
+        *self = Self::new();
+        let bytes = storage.entry(id).data();
+        self.id = Some(id);
+        self.data[..bytes.len()].copy_from_slice(bytes);
+        self.len = bytes.len();
+    }
+
+    pub fn text(&self) -> &[u8] {
+        &self.data[..self.len]
+    }
+
+    fn edit(&mut self, key: Key) {
+        match key {
+            Key::Left => self.cursor = self.cursor.saturating_sub(1),
+            Key::Right => self.cursor = (self.cursor + 1).min(self.len),
+            Key::Up | Key::Down => {
+                let before = &self.data[..self.cursor];
+                let start = before
+                    .iter()
+                    .rposition(|&byte| byte == b'\n')
+                    .map_or(0, |i| i + 1);
+                let column = self.cursor - start;
+                if key == Key::Up && start > 0 {
+                    let end = start - 1;
+                    let start = self.data[..end]
+                        .iter()
+                        .rposition(|&byte| byte == b'\n')
+                        .map_or(0, |i| i + 1);
+                    self.cursor = (start + column).min(end);
+                } else if key == Key::Down {
+                    if let Some(newline) = self.data[self.cursor..self.len]
+                        .iter()
+                        .position(|&byte| byte == b'\n')
+                    {
+                        let start = self.cursor + newline + 1;
+                        let end = self.data[start..self.len]
+                            .iter()
+                            .position(|&byte| byte == b'\n')
+                            .map_or(self.len, |i| start + i);
+                        self.cursor = (start + column).min(end);
+                    }
+                }
+            }
+            Key::Backspace if self.cursor > 0 => {
+                self.cursor -= 1;
+                self.delete();
+            }
+            Key::Delete if self.cursor < self.len => self.delete(),
+            Key::Enter => self.insert(b'\n'),
+            Key::Character(byte) => self.insert(byte),
+            _ => {}
+        }
+    }
+
+    fn insert(&mut self, byte: u8) {
+        if self.len == self.data.len() {
+            self.message = b"note is full";
+            return;
+        }
+        self.data
+            .copy_within(self.cursor..self.len, self.cursor + 1);
+        self.data[self.cursor] = byte;
+        self.cursor += 1;
+        self.len += 1;
+        self.dirty = true;
+        self.message = b"";
+    }
+
+    fn delete(&mut self) {
+        self.data
+            .copy_within(self.cursor + 1..self.len, self.cursor);
+        self.len -= 1;
+        self.dirty = true;
+        self.message = b"";
+    }
+}

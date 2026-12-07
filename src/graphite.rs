@@ -1,130 +1,770 @@
-use crate::framebuffer::Framebuffer;
+use crate::files::{Action, Command, Files};
+use crate::framebuffer::{Framebuffer, Rect};
+use crate::machine::{Key, Motion, log};
+use crate::storage::{Kind, ROOT};
+use crate::windows::{App, State, Windows};
 
 pub const LINE_LEN: usize = 48;
 pub const HISTORY_LEN: usize = 8;
 
-pub struct Desktop {
-    fb: Framebuffer,
-    scale: usize,
-    bar: usize,
-    width: usize,
-    height: usize,
+const TOOLBAR: [(&[u8], Command, usize); 5] = [
+    (b"open", Command::Open, 32),
+    (b"new file", Command::NewFile, 55),
+    (b"folder", Command::NewFolder, 43),
+    (b"rename", Command::Rename, 43),
+    (b"delete", Command::Remove, 43),
+];
+
+#[derive(Clone, Copy)]
+struct Drag {
+    app: App,
+    original: Rect,
     x: usize,
     y: usize,
+    resize: bool,
+}
+
+pub struct Desktop {
+    fb: Framebuffer,
+    s: usize,
+    windows: Windows,
+    x: usize,
+    y: usize,
+    pressed: bool,
+    pointer: bool,
+    drag: Option<Drag>,
 }
 
 impl Desktop {
-    pub fn new(fb: Framebuffer) -> Self {
-        let scale = if fb.width >= 960 && fb.height >= 600 {
+    pub fn new(fb: Framebuffer, pointer: bool) -> Self {
+        let s = if fb.width >= 960 && fb.height >= 600 {
             2
         } else {
             1
         };
-        let bar = 14 * scale;
-        let width = (fb.width * 44 / 100).max(252 * scale).min(fb.width);
-        let height = (fb.height * 31 / 100).max(142 * scale).min(fb.height);
-        let x = (fb.width - width) / 2;
-        let y = (fb.height - height) * 47 / 100;
         Self {
             fb,
-            scale,
-            bar,
-            width,
-            height,
-            x,
-            y,
+            s,
+            windows: Windows::new(fb.width, fb.height, s),
+            x: fb.width / 8,
+            y: fb.height / 2,
+            pressed: false,
+            pointer,
+            drag: None,
         }
     }
 
-    pub fn background(&self, terminal: bool) {
-        let fb = &self.fb;
-        for y in 0..fb.height {
+    pub fn full(&self) -> Rect {
+        self.fb.clip
+    }
+    pub fn active(&self) -> Option<App> {
+        self.windows.active()
+    }
+    pub fn active_rect(&self) -> Rect {
+        self.active()
+            .map_or(self.full(), |app| self.windows.window(app).rect)
+    }
+    pub fn rect(&self, app: App) -> Option<Rect> {
+        let window = self.windows.window(app);
+        (window.state == State::Visible).then_some(window.rect)
+    }
+
+    pub fn action(&mut self, action: Action) {
+        match action {
+            Action::ShowText => self.windows.show(App::Editor),
+            Action::CloseText => self.windows.close(App::Editor),
+            Action::None => {}
+        }
+    }
+
+    pub fn fit_files(&self, files: &mut Files) {
+        files.fit(self.file_rows(self.windows.window(App::Files).rect));
+    }
+
+    pub fn shortcut(&mut self, key: Key, files: &mut Files) -> bool {
+        match key {
+            Key::ShowTerminal => self.show(App::Terminal),
+            Key::ShowFiles => self.show(App::Files),
+            Key::Cycle => {
+                self.windows.cycle();
+                self.log_focus();
+            }
+            Key::Close => {
+                if let Some(app) = self.active() {
+                    self.close(app, files);
+                }
+            }
+            Key::Maximize => {
+                if let Some(app) = self.active() {
+                    self.maximize(app);
+                }
+            }
+            Key::Escape if self.active() != Some(App::Files) || files.prompt().is_none() => {
+                if let Some(app) = self.active() {
+                    self.minimize(app);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn show(&mut self, app: App) {
+        self.windows.show(app);
+        self.log_focus();
+    }
+
+    fn log_focus(&self) {
+        if let Some(app) = self.active() {
+            log(format_args!("graphite: focused {app:?}\n"));
+        }
+    }
+
+    fn close(&mut self, app: App, files: &mut Files) {
+        if app == App::Editor && files.editor.dirty {
+            files.editor.message = b"save before closing";
+            return;
+        }
+        self.windows.close(app);
+        log(format_args!("graphite: closed {app:?}\n"));
+    }
+
+    fn minimize(&mut self, app: App) {
+        self.windows.hide(app);
+        log(format_args!("graphite: minimized {app:?}\n"));
+    }
+
+    fn maximize(&mut self, app: App) {
+        self.windows.maximize(app);
+        let state = if self.windows.window(app).restore.is_some() {
+            "maximized"
+        } else {
+            "restored"
+        };
+        log(format_args!("graphite: {state} {app:?}\n"));
+    }
+
+    fn cursor(&self) -> Rect {
+        Rect::new(self.x, self.y, 12, 16)
+    }
+
+    pub fn motion(&mut self, motion: Motion, files: &mut Files) -> Rect {
+        let old_cursor = self.cursor();
+        self.pointer = true;
+        self.x = self
+            .x
+            .saturating_add_signed(motion.x as isize)
+            .min(self.fb.width - 1);
+        self.y = self
+            .y
+            .saturating_add_signed(motion.y as isize)
+            .min(self.fb.height - 1);
+        let cursor_damage = old_cursor.union(self.cursor());
+        if !motion.left && self.pressed {
+            self.pressed = false;
+            if let Some(drag) = self.drag.take() {
+                let rect = self.windows.window(drag.app).rect;
+                if rect != drag.original {
+                    let action = if drag.resize { "resized" } else { "moved" };
+                    log(format_args!(
+                        "graphite: {action} {:?} {} {} {} {}\n",
+                        drag.app, rect.x, rect.y, rect.w, rect.h
+                    ));
+                }
+            }
+            return cursor_damage;
+        }
+        if motion.left && !self.pressed {
+            self.pressed = true;
+            self.click(files);
+            return self.full();
+        }
+        if let Some(drag) = self.drag {
+            let before = self.windows.window(drag.app).rect;
+            self.windows.transform(
+                drag.app,
+                drag.original,
+                self.x as i32 - drag.x as i32,
+                self.y as i32 - drag.y as i32,
+                drag.resize,
+            );
+            let after = self.windows.window(drag.app).rect;
+            return cursor_damage.union(shadow(before)).union(shadow(after));
+        }
+        cursor_damage
+    }
+
+    fn click(&mut self, files: &mut Files) {
+        let (x, y, s) = (self.x, self.y, self.s);
+        for app in App::ALL {
+            if app == App::Editor && self.windows.window(app).state == State::Closed {
+                continue;
+            }
+            if self.dock_button(app).contains(x, y) {
+                if self.active() == Some(app) {
+                    self.minimize(app);
+                } else {
+                    self.show(app);
+                }
+                return;
+            }
+        }
+        let Some(app) = self.windows.hit(x, y) else {
+            return;
+        };
+        if self.active() != Some(app) {
+            self.show(app);
+        }
+        let window = self.windows.window(app);
+        let r = window.rect;
+        if y < r.y + 16 * s {
+            if x >= r.right().saturating_sub(14 * s) {
+                self.close(app, files);
+            } else if x >= r.right().saturating_sub(28 * s) {
+                self.maximize(app);
+            } else if x >= r.right().saturating_sub(42 * s) {
+                self.minimize(app);
+            } else if window.restore.is_none() {
+                self.drag = Some(Drag {
+                    app,
+                    original: r,
+                    x,
+                    y,
+                    resize: false,
+                });
+            }
+            return;
+        }
+        if window.restore.is_none()
+            && x >= r.right().saturating_sub(9 * s)
+            && y >= r.bottom().saturating_sub(9 * s)
+        {
+            self.drag = Some(Drag {
+                app,
+                original: r,
+                x,
+                y,
+                resize: true,
+            });
+            return;
+        }
+        if app == App::Editor && self.save_button(r).contains(x, y) {
+            files.editor_key(Key::Control(b's'));
+        }
+        if app != App::Files {
+            return;
+        }
+        if self.home_button(r).contains(x, y) && files.prompt().is_none() {
+            files.go(ROOT);
+            return;
+        }
+        if self.up_button(r).contains(x, y) {
+            files.parent();
+            return;
+        }
+        for (button, _, action) in self.toolbar(r) {
+            if button.contains(x, y) {
+                let effect = files.command(action);
+                self.action(effect);
+                return;
+            }
+        }
+        let list = self.list_rect(r);
+        if list.contains(x, y) {
+            files.select((y - list.y) / (12 * s));
+        }
+    }
+
+    pub fn render(
+        &self,
+        damage: Rect,
+        files: &Files,
+        history: &[[u8; LINE_LEN]; HISTORY_LEN],
+        line: &[u8],
+    ) {
+        let fb = self.fb.clipped(damage);
+        if fb.clip.w == 0 || fb.clip.h == 0 {
+            return;
+        }
+        let s = self.s;
+        for y in fb.clip.y..fb.clip.bottom() {
             let diagonal = (fb.height - y) * fb.width / fb.height;
-            for x in 0..fb.width {
+            for x in fb.clip.x..fb.clip.right() {
                 let position = x + fb.width - diagonal;
                 let grain = ((x.wrapping_mul(2089) ^ y.wrapping_mul(4217)) >> 2) & 7;
-                let mut gray = 21 + 16 * y.abs_diff(fb.height / 2) / fb.height + grain;
+                let mut gray = 22 + 16 * y.abs_diff(fb.height / 2) / fb.height + grain;
                 if position > fb.width / 2 && position < fb.width * 3 / 2 {
                     gray += 12;
                 }
                 if position == fb.width / 2 || position == fb.width * 3 / 2 {
-                    gray += 23;
+                    gray += 19;
                 }
                 fb.pixel(x, y, gray as u32 * 0x010101);
             }
         }
-        let s = self.scale;
-        fb.rect(0, 0, fb.width, self.bar, 17);
-        fb.rect(0, self.bar, fb.width, 1, 66);
-        fb.text(6 * s, 3 * s, s, b"rustic.", 240);
-        fb.rect(52 * s, 3 * s, 1, 8 * s, 78);
-        let scene: &[u8] = if terminal { b"terminal" } else { b"desktop" };
-        fb.text(58 * s, 3 * s, s, scene, 176);
+        fb.rect(0, 0, fb.width, 15 * s, 17);
+        fb.rect(0, 15 * s, fb.width, 1, 65);
+        fb.text(7 * s, 4 * s, s, b"rustic.", 240);
+        fb.rect(52 * s, 3 * s, 1, 9 * s, 78);
         fb.text(
-            fb.width.saturating_sub(77 * s),
-            3 * s,
+            59 * s,
+            4 * s,
             s,
-            b"f1 terminal",
-            176,
+            self.active().map_or(b"desktop", App::title),
+            187,
+        );
+        fb.text(
+            fb.width.saturating_sub(132 * s),
+            4 * s,
+            s,
+            b"f1 terminal  f2 files",
+            162,
         );
 
-        let dock_x = fb.width.saturating_sub(24 * s) / 2;
-        let dock_y = fb.height.saturating_sub(29 * s);
-        fb.rect(dock_x, dock_y, 24 * s, 22 * s, 84);
-        fb.rect(dock_x + 1, dock_y + 1, 24 * s - 2, 22 * s - 2, 35);
-        fb.rect(
-            dock_x + 4 * s,
-            dock_y + 3 * s,
-            16 * s,
-            14 * s,
-            if terminal { 80 } else { 50 },
-        );
-        fb.text(dock_x + 6 * s, dock_y + 6 * s, s, b">_", 231);
-        if terminal {
-            fb.rect(dock_x + 11 * s, dock_y + 18 * s, 2 * s, s, 230);
+        for app in self.windows.open() {
+            let window = self.windows.window(app);
+            if shadow(window.rect).overlap(fb.clip).w == 0
+                || shadow(window.rect).overlap(fb.clip).h == 0
+            {
+                continue;
+            }
+            self.chrome(&fb, app, window.rect, window.restore.is_some());
+            let inner = fb.clipped(window.rect);
+            match app {
+                App::Files => self.files(&inner, window.rect, files),
+                App::Terminal => self.terminal(&inner, window.rect, history, line),
+                App::Editor => self.editor(&inner, window.rect, files),
+            }
+        }
+        self.dock(&fb);
+        if self.pointer {
+            self.draw_cursor(&fb);
         }
     }
 
-    pub fn terminal(&self, history: &[[u8; LINE_LEN]; HISTORY_LEN], input: &[u8]) {
-        let fb = &self.fb;
-        let s = self.scale;
-        if self.width < 48 * s || self.height < 60 * s {
+    fn chrome(&self, fb: &Framebuffer, app: App, r: Rect, maximized: bool) {
+        let s = self.s;
+        if r.w < 50 * s || r.h < 40 * s {
             return;
         }
-        let (x, y, w, h) = (self.x, self.y, self.width, self.height);
-        fb.rect(x + 2 * s, y + 4 * s, w, h, 14);
-        fb.rect(x, y, w, h, 81);
-        fb.rect(x + 1, y + 1, w - 2, h - 2, 23);
-        fb.rect(x + 1, y + 1, w - 2, 17 * s, 47);
-        fb.text(x + 8 * s, y + 5 * s, s, b"terminal", 237);
-        fb.text(x + w - 28 * s, y + 5 * s, s, b"esc", 165);
-        let columns = (w / s - 16) / 6;
-        let rows = ((h / s - 42) / 11).min(HISTORY_LEN);
+        fb.rect(r.x + 3, r.y + 5, r.w, r.h, 19);
+        fb.rect(r.x + 2, r.y, r.w - 4, r.h, 77);
+        fb.rect(r.x, r.y + 2, r.w, r.h - 4, 77);
+        fb.rect(r.x + 1, r.y + 2, r.w - 2, r.h - 4, 25);
+        fb.rect(
+            r.x + 2,
+            r.y + 1,
+            r.w - 4,
+            15 * s,
+            if self.active() == Some(app) { 49 } else { 35 },
+        );
+        fb.text(r.x + 7 * s, r.y + 5 * s, s, app.title(), 235);
+        fb.text(r.right() - 37 * s, r.y + 5 * s, s, b"-", 186);
+        let bx = r.right() - 24 * s;
+        let by = r.y + 5 * s;
+        frame(fb, Rect::new(bx, by, 6 * s, 6 * s), 173);
+        if maximized {
+            fb.rect(bx + 2 * s, by + 2 * s, 4 * s, 1, 173);
+        }
+        fb.text(r.right() - 10 * s, r.y + 4 * s, s, b"x", 182);
+        if !maximized {
+            for i in 1..=3 {
+                fb.rect(r.right() - i * 2 - 2, r.bottom() - 4, 1, i * 2, 89);
+            }
+        }
+    }
+
+    fn dock_button(&self, app: App) -> Rect {
+        let s = self.s;
+        let count = if self.windows.window(App::Editor).state == State::Closed {
+            2
+        } else {
+            3
+        };
+        let x = self.fb.width.saturating_sub((count * 25 + 5) * s) / 2;
+        Rect::new(
+            x + (3 + app as usize * 25) * s,
+            self.fb.height.saturating_sub(29 * s),
+            22 * s,
+            21 * s,
+        )
+    }
+
+    fn dock(&self, fb: &Framebuffer) {
+        let s = self.s;
+        let left = self.dock_button(App::Files);
+        let right = if self.windows.window(App::Editor).state == State::Closed {
+            self.dock_button(App::Terminal)
+        } else {
+            self.dock_button(App::Editor)
+        };
+        let dock = Rect::new(
+            left.x.saturating_sub(3 * s),
+            left.y.saturating_sub(3 * s),
+            right.right() - left.x + 6 * s,
+            27 * s,
+        );
+        fill(fb, dock, 31);
+        frame(fb, dock, 76);
+        for app in App::ALL
+            .into_iter()
+            .take(if right == self.dock_button(App::Terminal) {
+                2
+            } else {
+                3
+            })
+        {
+            let r = self.dock_button(app);
+            fill(fb, r, if self.active() == Some(app) { 75 } else { 43 });
+            frame(fb, r, 89);
+            match app {
+                App::Files => folder_icon(fb, r.x + 5 * s, r.y + 6 * s, s, 193),
+                App::Terminal => fb.text(r.x + 5 * s, r.y + 6 * s, s, b">_", 210),
+                App::Editor => document_icon(fb, r.x + 7 * s, r.y + 5 * s, s, 193),
+            }
+            if self.windows.window(app).state != State::Closed {
+                fb.rect(r.x + 10 * s, r.bottom() + 1, 2 * s, 1, 205);
+            }
+        }
+    }
+
+    fn home_button(&self, r: Rect) -> Rect {
+        Rect::new(
+            r.x + 5 * self.s,
+            r.y + 23 * self.s,
+            43 * self.s,
+            13 * self.s,
+        )
+    }
+    fn up_button(&self, r: Rect) -> Rect {
+        Rect::new(
+            r.x + 5 * self.s,
+            r.y + 39 * self.s,
+            43 * self.s,
+            13 * self.s,
+        )
+    }
+    fn list_rect(&self, r: Rect) -> Rect {
+        let s = self.s;
+        Rect::new(
+            r.x + 54 * s,
+            r.y + 53 * s,
+            r.w.saturating_sub(60 * s),
+            r.h.saturating_sub(68 * s),
+        )
+    }
+    fn file_rows(&self, r: Rect) -> usize {
+        self.list_rect(r).h / (12 * self.s)
+    }
+    fn toolbar(&self, r: Rect) -> impl Iterator<Item = (Rect, &'static [u8], Command)> + use<> {
+        let s = self.s;
+        let mut x = r.x + 54 * s;
+        TOOLBAR
+            .into_iter()
+            .map(move |(label, action, units)| {
+                let rect = Rect::new(x, r.y + 36 * s, (units - 2) * s, 13 * s);
+                x += units * s;
+                (rect, label, action)
+            })
+            .take_while(move |(rect, _, _)| rect.right() <= r.right().saturating_sub(3 * s))
+    }
+
+    fn files(&self, fb: &Framebuffer, r: Rect, files: &Files) {
+        let s = self.s;
+        if r.w < 100 * s || r.h < 80 * s {
+            return;
+        }
+        fb.rect(r.x + 1, r.y + 17 * s, 49 * s, r.h - 31 * s, 34);
+        fb.rect(r.x + 50 * s, r.y + 17 * s, 1, r.h - 31 * s, 62);
+        let home = self.home_button(r);
+        let up = self.up_button(r);
+        if files.folder == ROOT {
+            fill(fb, home, 58);
+        }
+        fb.text(home.x + 4 * s, home.y + 3 * s, s, b"home", 215);
+        fb.text(
+            up.x + 4 * s,
+            up.y + 3 * s,
+            s,
+            b"< up",
+            if files.folder == ROOT { 109 } else { 211 },
+        );
+        let mode: &[u8] = if files.storage.persistent() {
+            b"disk"
+        } else {
+            b"session"
+        };
+        fb.text(r.x + 7 * s, r.bottom() - 24 * s, s, mode, 153);
+        let folder = files.storage.entry(files.folder).name();
+        fb.text(r.x + 55 * s, r.y + 24 * s, s, b"/", 148);
+        fb.text(r.x + 66 * s, r.y + 24 * s, s, folder, 222);
+        for (button, label, _) in self.toolbar(r) {
+            button_text(fb, button, label, s);
+        }
+
+        let list = self.list_rect(r);
+        let list_fb = fb.clipped(list);
+        let listing = files.listing();
+        if listing.len == 0 {
+            fb.text(list.x + 4 * s, list.y + 3 * s, s, b"empty folder", 151);
+        }
+        for (index, id) in listing.ids[..listing.len]
+            .iter()
+            .enumerate()
+            .skip(files.scroll)
+            .take(self.file_rows(r))
+        {
+            let y = list.y + (index - files.scroll) * 12 * s;
+            let entry = files.storage.entry(*id);
+            if index == files.selected {
+                list_fb.rect(list.x, y, list.w, 12 * s, 53);
+            } else {
+                list_fb.rect(list.x, y + 12 * s - 1, list.w, 1, 42);
+            }
+            match entry.kind {
+                Kind::Folder => folder_icon(&list_fb, list.x + 4 * s, y + 3 * s, s, 143),
+                Kind::File => document_icon(&list_fb, list.x + 6 * s, y + 2 * s, s, 150),
+                Kind::Empty => {}
+            }
+            list_fb.text(list.x + 21 * s, y + 3 * s, s, entry.name(), 220);
+            if list.w >= 200 * s {
+                let kind: &[u8] = if entry.kind == Kind::Folder {
+                    b"folder"
+                } else {
+                    b"text"
+                };
+                list_fb.text(list.right() - 43 * s, y + 3 * s, s, kind, 158);
+            }
+        }
+        status(
+            fb,
+            r,
+            s,
+            if files.message.is_empty() {
+                b"enter to open"
+            } else {
+                files.message
+            },
+        );
+        if let Some((label, name)) = files.prompt() {
+            let w = (180 * s).min(r.w - 4 * s);
+            let prompt = Rect::new(r.x + (r.w - w) / 2, r.y + 55 * s, w, 47 * s);
+            fill(fb, prompt, 39);
+            frame(fb, prompt, 111);
+            fb.text(prompt.x + 6 * s, prompt.y + 7 * s, s, label, 235);
+            fb.rect(
+                prompt.x + 5 * s,
+                prompt.y + 19 * s,
+                prompt.w - 10 * s,
+                19 * s,
+                24,
+            );
+            fb.text(prompt.x + 9 * s, prompt.y + 24 * s, s, name, 231);
+        }
+    }
+
+    fn save_button(&self, r: Rect) -> Rect {
+        Rect::new(
+            r.x + 6 * self.s,
+            r.y + 20 * self.s,
+            34 * self.s,
+            13 * self.s,
+        )
+    }
+
+    fn editor(&self, fb: &Framebuffer, r: Rect, files: &Files) {
+        let s = self.s;
+        if r.w < 100 * s || r.h < 80 * s {
+            return;
+        }
+        let Some(id) = files.editor.id else {
+            return;
+        };
+        let editor = &files.editor;
+        button_text(fb, self.save_button(r), b"save", s);
+        fb.text(
+            r.x + 46 * s,
+            r.y + 23 * s,
+            s,
+            files.storage.entry(id).name(),
+            205,
+        );
+        if editor.dirty {
+            fb.text(r.right() - 13 * s, r.y + 21 * s, s, b"+", 214);
+        }
+        fb.rect(r.x + 4 * s, r.y + 36 * s, r.w - 8 * s, 1, 52);
+        let body = Rect::new(r.x + 8 * s, r.y + 41 * s, r.w - 16 * s, r.h - 56 * s);
+        let body_fb = fb.clipped(body);
+        let columns = (body.w / (6 * s)).max(1);
+        let rows = (body.h / (10 * s)).max(1);
+        let mut positions = editor.text().iter().copied().enumerate().scan(
+            (0usize, 0usize),
+            |(line, col), (index, byte)| {
+                let position = (index, *line, *col, byte);
+                if byte == b'\n' || *col + 1 == columns {
+                    *line += 1;
+                    *col = 0;
+                } else {
+                    *col += 1;
+                }
+                Some(position)
+            },
+        );
+        let caret = if editor.cursor < editor.text().len() {
+            positions
+                .clone()
+                .nth(editor.cursor)
+                .map(|(_, row, col, _)| (row, col))
+                .unwrap_or_default()
+        } else {
+            positions
+                .clone()
+                .last()
+                .map_or((0, 0), |(_, line, col, byte)| {
+                    if byte == b'\n' || col + 1 == columns {
+                        (line + 1, 0)
+                    } else {
+                        (line, col + 1)
+                    }
+                })
+        };
+        let first = (caret.0 + 1).saturating_sub(rows);
+        for (_, row, col, byte) in &mut positions {
+            if row >= first + rows {
+                break;
+            }
+            if row >= first && byte != b'\n' {
+                body_fb.text(
+                    body.x + col * 6 * s,
+                    body.y + (row - first) * 10 * s,
+                    s,
+                    &[byte],
+                    217,
+                );
+            }
+        }
+        if self.active() == Some(App::Editor) {
+            body_fb.rect(
+                body.x + caret.1 * 6 * s,
+                body.y + (caret.0 - first) * 10 * s + 8 * s,
+                5 * s,
+                1,
+                221,
+            );
+        }
+        status(
+            fb,
+            r,
+            s,
+            if editor.message.is_empty() {
+                b"ctrl+s to save"
+            } else {
+                editor.message
+            },
+        );
+    }
+
+    fn terminal(
+        &self,
+        fb: &Framebuffer,
+        r: Rect,
+        history: &[[u8; LINE_LEN]; HISTORY_LEN],
+        input: &[u8],
+    ) {
+        let s = self.s;
+        if r.w < 48 * s || r.h < 60 * s {
+            return;
+        }
+        let columns = (r.w / s - 16) / 6;
+        let rows = ((r.h / s - 42) / 11).min(HISTORY_LEN);
         let first = history
             .iter()
             .position(|line| line[0] != 0)
-            .unwrap_or(HISTORY_LEN);
-        let first = first.max(HISTORY_LEN - rows);
+            .unwrap_or(HISTORY_LEN)
+            .max(HISTORY_LEN - rows);
         for (row, line) in history[first..].iter().enumerate() {
             let len = line.iter().position(|&byte| byte == 0).unwrap_or(LINE_LEN);
             fb.text(
-                x + 8 * s,
-                y + (25 + row * 11) * s,
+                r.x + 8 * s,
+                r.y + (25 + row * 11) * s,
                 s,
                 &line[..len.min(columns)],
                 192,
             );
         }
-        let prompt = y + (25 + (HISTORY_LEN - first) * 11) * s;
+        let prompt = r.y + (25 + (HISTORY_LEN - first) * 11) * s;
         let visible = &input[input.len().saturating_sub(columns - 3)..];
-        fb.text(x + 8 * s, prompt, s, b"> ", 238);
-        fb.text(x + 20 * s, prompt, s, visible, 238);
+        fb.text(r.x + 8 * s, prompt, s, b"> ", 238);
+        fb.text(r.x + 20 * s, prompt, s, visible, 238);
         fb.rect(
-            x + (20 + 6 * visible.len()) * s,
+            r.x + (20 + 6 * visible.len()) * s,
             prompt + 8 * s,
             5 * s,
-            s,
+            1,
             224,
         );
     }
+
+    fn draw_cursor(&self, fb: &Framebuffer) {
+        const SHAPE: [&[u8]; 14] = [
+            b"#",
+            b"##",
+            b"#o#",
+            b"#oo#",
+            b"#ooo#",
+            b"#oooo#",
+            b"#ooooo#",
+            b"#oooooo#",
+            b"#ooo#####",
+            b"#o#o#",
+            b"## #o#",
+            b"#  #o#",
+            b"    #o#",
+            b"    ###",
+        ];
+        for (y, row) in SHAPE.iter().enumerate() {
+            for (x, byte) in row.iter().enumerate() {
+                match byte {
+                    b'#' => fb.pixel(self.x + x, self.y + y, 0x0a0a0a),
+                    b'o' => fb.pixel(self.x + x, self.y + y, 0xf0f0f0),
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+fn shadow(r: Rect) -> Rect {
+    Rect::new(r.x, r.y, r.w + 3, r.h + 5)
+}
+fn fill(fb: &Framebuffer, r: Rect, gray: u8) {
+    fb.rect(r.x, r.y, r.w, r.h, gray);
+}
+fn frame(fb: &Framebuffer, r: Rect, gray: u8) {
+    if r.w == 0 || r.h == 0 {
+        return;
+    }
+    fb.rect(r.x, r.y, r.w, 1, gray);
+    fb.rect(r.x, r.bottom() - 1, r.w, 1, gray);
+    fb.rect(r.x, r.y, 1, r.h, gray);
+    fb.rect(r.right() - 1, r.y, 1, r.h, gray);
+}
+fn folder_icon(fb: &Framebuffer, x: usize, y: usize, s: usize, gray: u8) {
+    fb.rect(x + s, y, 5 * s, 2 * s, gray);
+    fb.rect(x, y + 2 * s, 13 * s, 6 * s, gray);
+    fb.rect(x + s, y + 3 * s, 11 * s, 4 * s, gray.saturating_sub(40));
+}
+fn document_icon(fb: &Framebuffer, x: usize, y: usize, s: usize, gray: u8) {
+    frame(fb, Rect::new(x, y, 9 * s, 9 * s), gray);
+    fb.rect(x + 2 * s, y + 3 * s, 5 * s, 1, gray);
+    fb.rect(x + 2 * s, y + 5 * s, 5 * s, 1, gray);
+}
+fn button_text(fb: &Framebuffer, r: Rect, label: &[u8], s: usize) {
+    fill(fb, r, 39);
+    frame(fb, r, 67);
+    fb.text(r.x + 4 * s, r.y + 3 * s, s, label, 207);
+}
+fn status(fb: &Framebuffer, r: Rect, s: usize, message: &[u8]) {
+    fb.rect(r.x + 1, r.bottom() - 13 * s, r.w - 2, 1, 56);
+    fb.text(r.x + 6 * s, r.bottom() - 9 * s, s, message, 164);
 }

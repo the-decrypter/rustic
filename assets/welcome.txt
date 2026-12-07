@@ -1,0 +1,5 @@
+Welcome to rustic.
+
+This is the native Files app.
+Open documents to find shortcuts.
+Create a note and save it from the editor.

@@ -1,0 +1,60 @@
+param(
+    [Parameter(Mandatory = $true)][string]$Iso,
+    [string]$Name = 'Rustic Graphite',
+    [string]$BaseFolder,
+    [string]$VBoxManage,
+    [switch]$Start,
+    [switch]$SessionOnly
+)
+
+$ErrorActionPreference = 'Stop'
+$isoPath = (Resolve-Path -LiteralPath $Iso).Path
+if (!$BaseFolder) { $BaseFolder = Join-Path (Split-Path -Parent $isoPath) 'Rustic VMs' }
+$BaseFolder = [IO.Path]::GetFullPath($BaseFolder)
+if (!$VBoxManage) {
+    $command = Get-Command VBoxManage.exe -ErrorAction SilentlyContinue
+    if ($command) { $VBoxManage = $command.Source }
+    else { $VBoxManage = Join-Path $env:ProgramFiles 'Oracle\VirtualBox\VBoxManage.exe' }
+}
+if (!(Test-Path -LiteralPath $VBoxManage -PathType Leaf)) {
+    throw 'VBoxManage.exe was not found. Install Oracle VirtualBox or pass -VBoxManage.'
+}
+if ($Name.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ne -1 -or $Name -in '.', '..') {
+    throw 'Choose a VM name that is also a valid Windows folder name.'
+}
+
+function Invoke-VBox {
+    & $VBoxManage @args
+    if ($LASTEXITCODE -ne 0) { throw "VBoxManage $($args[0]) failed with exit code $LASTEXITCODE." }
+}
+
+$vmFolder = Join-Path $BaseFolder $Name
+if (Test-Path -LiteralPath $vmFolder) { throw "VM folder already exists: $vmFolder" }
+if ((Invoke-VBox list vms) -match ('^"' + [regex]::Escape($Name) + '" ')) {
+    throw "A registered VM already uses the name $Name. Pass a different -Name."
+}
+
+Invoke-VBox createvm --name $Name --ostype Other_64 --basefolder $BaseFolder --register
+$serial = Join-Path $vmFolder 'serial.log'
+Invoke-VBox modifyvm $Name --firmware efi64 --memory 256 --cpus 1 `
+    --graphicscontroller vboxsvga --accelerate-3d off --vram 32 --mouse ps2 --keyboard ps2 `
+    --nic1 none --boot1 dvd --boot2 none --uart1 0x3f8 4 --uart-mode1 file $serial
+Invoke-VBox storagectl $Name --name IDE --add ide --controller PIIX4
+Invoke-VBox storageattach $Name --storagectl IDE --port 1 --device 0 --type dvddrive --medium $isoPath
+
+if (!$SessionOnly) {
+    $raw = Join-Path $vmFolder 'rustic-data.raw'
+    $vdi = Join-Path $vmFolder 'rustic-data.vdi'
+    $stream = [IO.File]::Open($raw, [IO.FileMode]::CreateNew)
+    try {
+        $header = [Text.Encoding]::ASCII.GetBytes('RUSTIC-DATA-IDE-V1')
+        $stream.SetLength(4MB)
+        $stream.Write($header, 0, $header.Length)
+    } finally { $stream.Dispose() }
+    Invoke-VBox convertfromraw $raw $vdi --format VDI
+    Remove-Item -LiteralPath $raw
+    Invoke-VBox storageattach $Name --storagectl IDE --port 0 --device 0 --type hdd --medium $vdi
+}
+
+if ($Start) { Invoke-VBox startvm $Name --type gui }
+else { Write-Output "Rustic VM configured. Select '$Name' in VirtualBox to start it." }

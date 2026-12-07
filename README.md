@@ -1,34 +1,62 @@
-# rustic · first light
+# rustic · graphite
 
-Rustic is an independent x86-64 operating system project. First Light contains the original Rust UEFI loader, an early freestanding kernel, and a native Graphite framebuffer session. The approved [Graphite design](design/graphite.svg) sets the direction for the compact system bar, app shelf, and window controls. The desktop has no widgets.
+Rustic is an independent x86-64 UEFI operating system project. Graphite runs a native Files app, text editor, and terminal with overlapping windows, a compact shelf, and no desktop widgets. [Graphite design reference](design/graphite.svg)
 
-## Build
+## Run on Windows with Oracle VirtualBox
 
-Install Rust with `rustup`, Python 3, and an x86-64 QEMU build with OVMF firmware for testing. The boot executable has no third-party Rust dependencies. Python and `pycdlib` are used to package the ISO on the host.
+Download the ISO and `setup-rustic-virtualbox.ps1` from the [Graphite release](https://github.com/the-decrypter/rustic/releases/tag/v0.2.0). Save them in the same folder and run this command from PowerShell on a Windows PC with VirtualBox installed. Omit `-Start` to configure the VM without opening it.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-rustic-virtualbox.ps1 -Iso .\rustic-graphite-v0.2.0-x86_64.iso -Start
+```
+
+The script creates `Rustic Graphite` with 256 MiB RAM, 64-bit EFI, VBoxSVGA, a PS/2 keyboard and mouse, and an IDE controller. It attaches the ISO as the secondary master DVD and creates a small Rustic VDI on the primary master port. The VDI keeps saved files across boots. Use `-SessionOnly` to boot without it or `-Name` to create another VM alongside an existing one. [Oracle VirtualBox VM configuration](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/working-with-vms.html)
+
+For manual setup, create an `Other/Unknown (64-bit)` VM with EFI enabled, VBoxSVGA graphics, a PS/2 pointing device, and the ISO attached as a virtual DVD. Put the DVD first in the boot order. The ISO alone runs with session storage. Use the script if you want a preformatted persistent disk.
+
+## Use Graphite
+
+| Task | Controls |
+| --- | --- |
+| Open Files or Terminal | F2 or F1, or click the shelf icon |
+| Switch, close, or maximize windows | F3, F4, or F5. Esc minimizes the active window. The title bar has mouse controls. |
+| Move or resize | Drag the title bar or the lower-right corner |
+| Navigate Files | Click a row and then **open**, or use arrow keys and Enter. Backspace goes to the parent folder. |
+| Create, rename, or delete | Use the toolbar, or press Ctrl+N, F6, F7, or Delete. Deleting requires confirmation. |
+| Edit and save a note | Open a file with Files, then click **save** or press Ctrl+S. |
+
+The current Rustic volume supports up to 31 items under `home`, ASCII names up to 24 characters, and text files up to 480 bytes. The persistent VDI belongs to Rustic. Host Windows files and shared folders require future disk and filesystem support.
+
+## Build on Windows
+
+Install Rust with `rustup` and Python 3. From the source directory, run the Windows build script. It creates a local Python environment for the ISO packager.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\build-windows.ps1
+```
+
+The default ISO path is `build\rustic-graphite-x86_64.iso`. The equivalent manual commands work on other Rust development hosts too.
 
 ```sh
 rustup target add x86_64-unknown-uefi
 cargo build --locked --release --target x86_64-unknown-uefi
 python -m pip install -r tools/requirements.txt
-python tools/make_iso.py target/x86_64-unknown-uefi/release/rustic-boot.efi build/rustic-first-light-x86_64.iso
+python tools/make_iso.py target/x86_64-unknown-uefi/release/rustic-boot.efi build/rustic-graphite-x86_64.iso
 ```
 
-## Boot in a VM
+## Test
 
-Launch QEMU with a combined x86-64 OVMF image such as `OVMF.fd`. The ISO boots from the virtual optical drive without a virtual hard disk. On Windows, use `py` in place of `python` if that is how Python is installed.
+For QEMU, provide a combined OVMF firmware image. The smoke test creates a temporary data disk, exercises Files and the window manager, checks persistence and snapshot recovery across boots, and captures screenshots. Use a new output folder when rerunning it.
 
 ```sh
-qemu-system-x86_64 -machine q35,accel=tcg -m 256M -nic none -bios OVMF.fd -cdrom build/rustic-first-light-x86_64.iso -boot d
+python tools/smoke.py --ovmf OVMF.fd --iso build/rustic-graphite-x86_64.iso --output build/qemu-smoke
 ```
 
-The native terminal opens on boot. Type `help`, `about`, `memory`, or `clear`, then press Enter. Esc hides the terminal and F1 reopens it. The graphical input path currently uses a PS/2 keyboard with the controller's translated scan codes.
+For VirtualBox, create a powered-off test VM with its own empty Rustic VDI using `tools\virtualbox.ps1`. The Windows smoke test uses VirtualBox keyboard scancodes and the COM mouse API. It boots the VM twice and checks the text persisted on the VDI.
 
-Run the automated boot and keyboard check with a PNG-capable QEMU build. The test writes serial logs and screenshots under `build/smoke`.
-
-```sh
-python tools/smoke.py --ovmf OVMF.fd --iso build/rustic-first-light-x86_64.iso
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\virtualbox.ps1 -Iso .\build\rustic-graphite-x86_64.iso -Name 'Rustic Test' -BaseFolder .\build
+py .\tools\vbox_smoke.py --vbox 'C:\Program Files\Oracle\VirtualBox\VBoxManage.exe' --vm 'Rustic Test' --data-vdi '.\build\Rustic Test\rustic-data.vdi' --output .\build\vbox-smoke
 ```
 
-See [HANDOFF.md](HANDOFF.md) for the current implementation, verification, and scope.
-
-The loader uses the UEFI memory-map and boot-services ABI and the Graphics Output Protocol for the initial framebuffer. [UEFI Boot Services](https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html) · [UEFI Graphics Output Protocol](https://uefi.org/specs/UEFI/2.10/12_Protocols_Console_Support.html#graphics-output-protocol)
+See [HANDOFF.md](HANDOFF.md) for implementation details and verification results.

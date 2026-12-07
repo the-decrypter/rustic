@@ -1,0 +1,11 @@
+Graphite shortcuts
+
+F1 opens the terminal.
+F2 opens Files. F3 cycles windows.
+F4 closes the active window.
+F5 maximizes or restores it.
+Use arrow keys and Enter to browse.
+Backspace goes to the parent folder.
+Ctrl+N creates a file. F6 creates a folder.
+F7 renames. Delete removes the selection.
+Ctrl+S saves a note.

@@ -1,0 +1,366 @@
+use crate::disk::{Disk, SECTOR};
+use crate::machine::log;
+
+const ENTRIES: usize = 32;
+const NAME: usize = 24;
+pub const FILE_BYTES: usize = SECTOR - 8 - NAME;
+pub type Id = usize;
+pub const ROOT: Id = 0;
+const BANKS: [u8; 2] = [1, (ENTRIES + 2) as u8];
+const SNAPSHOT_MAGIC: &[u8; 8] = b"RUSTVOL1";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Empty,
+    Folder,
+    File,
+}
+
+#[derive(Clone, Copy)]
+pub struct Entry {
+    pub kind: Kind,
+    pub parent: Id,
+    name: [u8; NAME],
+    name_len: usize,
+    data: [u8; FILE_BYTES],
+    data_len: usize,
+}
+
+impl Entry {
+    const EMPTY: Self = Self {
+        kind: Kind::Empty,
+        parent: ROOT,
+        name: [0; NAME],
+        name_len: 0,
+        data: [0; FILE_BYTES],
+        data_len: 0,
+    };
+
+    pub fn name(&self) -> &[u8] {
+        &self.name[..self.name_len]
+    }
+    pub fn data(&self) -> &[u8] {
+        &self.data[..self.data_len]
+    }
+
+    fn with_name(mut self, name: &[u8]) -> Self {
+        self.name.fill(0);
+        self.name[..name.len()].copy_from_slice(name);
+        self.name_len = name.len();
+        self
+    }
+
+    fn encode(&self) -> [u8; SECTOR] {
+        let mut sector = [0; SECTOR];
+        sector[0] = match self.kind {
+            Kind::Empty => 0,
+            Kind::Folder => 1,
+            Kind::File => 2,
+        };
+        sector[1] = self.parent as u8;
+        sector[2] = self.name_len as u8;
+        sector[4..6].copy_from_slice(&(self.data_len as u16).to_le_bytes());
+        sector[8..8 + self.name_len].copy_from_slice(self.name());
+        sector[8 + NAME..8 + NAME + self.data_len].copy_from_slice(self.data());
+        sector
+    }
+
+    fn decode(sector: &[u8; SECTOR]) -> Option<Self> {
+        let kind = match sector[0] {
+            0 => return Some(Self::EMPTY),
+            1 => Kind::Folder,
+            2 => Kind::File,
+            _ => return None,
+        };
+        let parent = usize::from(sector[1]);
+        let name_len = usize::from(sector[2]);
+        let data_len = usize::from(u16::from_le_bytes([sector[4], sector[5]]));
+        if parent >= ENTRIES
+            || name_len > NAME
+            || data_len > FILE_BYTES
+            || (kind == Kind::Folder && data_len != 0)
+            || !valid_name(&sector[8..8 + name_len])
+        {
+            return None;
+        }
+        let mut entry = Self {
+            kind,
+            parent,
+            data_len,
+            ..Self::EMPTY
+        }
+        .with_name(&sector[8..8 + name_len]);
+        entry.data[..data_len].copy_from_slice(&sector[8 + NAME..8 + NAME + data_len]);
+        Some(entry)
+    }
+}
+
+fn valid_name(name: &[u8]) -> bool {
+    !name.is_empty()
+        && name.len() <= NAME
+        && name != b"."
+        && name != b".."
+        && name.first() != Some(&b' ')
+        && name.last() != Some(&b' ')
+        && name
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || b" ._-".contains(byte))
+}
+
+fn checksum(mut hash: u32, bytes: &[u8]) -> u32 {
+    for byte in bytes {
+        hash = (hash ^ u32::from(*byte)).wrapping_mul(0x01000193);
+    }
+    hash
+}
+
+pub struct Storage {
+    entries: [Entry; ENTRIES],
+    disk: Option<Disk>,
+    checkpoint: Option<(usize, u64)>,
+}
+
+impl Storage {
+    pub fn open() -> Self {
+        let disk = Disk::probe();
+        let mut storage = Self {
+            entries: [Entry::EMPTY; ENTRIES],
+            disk,
+            checkpoint: None,
+        };
+        if let Some(disk) = &storage.disk {
+            for (index, bank) in BANKS.into_iter().enumerate() {
+                if let Some((entries, sequence)) = Self::read_bank(disk, bank) {
+                    if storage
+                        .checkpoint
+                        .is_none_or(|(_, latest)| sequence > latest)
+                    {
+                        storage.entries = entries;
+                        storage.checkpoint = Some((index, sequence));
+                    }
+                }
+            }
+            if storage.checkpoint.is_none()
+                && !BANKS.into_iter().all(|bank| {
+                    let mut header = [0; SECTOR];
+                    disk.read(bank, &mut header) && header == [0; SECTOR]
+                })
+            {
+                log(format_args!(
+                    "files: data disk has no valid snapshot; leaving it intact\n"
+                ));
+                storage.disk = None;
+            }
+        }
+        if let Some((_, sequence)) = storage.checkpoint {
+            log(format_args!(
+                "files: loaded data disk snapshot {sequence}\n"
+            ));
+        } else {
+            storage.entries[ROOT] = Entry {
+                kind: Kind::Folder,
+                ..Entry::EMPTY
+            }
+            .with_name(b"home");
+            let docs = storage.insert(ROOT, b"documents", Kind::Folder).unwrap();
+            storage.insert(ROOT, b"projects", Kind::Folder).unwrap();
+            let welcome = storage.insert(ROOT, b"welcome.txt", Kind::File).unwrap();
+            let shortcuts = storage.insert(docs, b"shortcuts.txt", Kind::File).unwrap();
+            storage
+                .write_entry(welcome, include_bytes!("../assets/welcome.txt"))
+                .unwrap();
+            storage
+                .write_entry(shortcuts, include_bytes!("../assets/shortcuts.txt"))
+                .unwrap();
+        }
+        log(format_args!(
+            "files: {}\n",
+            if storage.disk.is_some() {
+                "data disk ready"
+            } else {
+                "session storage ready"
+            }
+        ));
+        storage
+    }
+
+    fn read_bank(disk: &Disk, bank: u8) -> Option<([Entry; ENTRIES], u64)> {
+        let mut sector = [0; SECTOR];
+        if !disk.read(bank, &mut sector) || &sector[..8] != SNAPSHOT_MAGIC {
+            return None;
+        }
+        let sequence = u64::from_le_bytes(sector[8..16].try_into().ok()?);
+        let expected = u32::from_le_bytes(sector[16..20].try_into().ok()?);
+        let mut hash = checksum(0x811c9dc5, &sequence.to_le_bytes());
+        let mut entries = [Entry::EMPTY; ENTRIES];
+        for (index, entry) in entries.iter_mut().enumerate() {
+            if !disk.read(bank + 1 + index as u8, &mut sector) {
+                return None;
+            }
+            hash = checksum(hash, &sector);
+            *entry = Entry::decode(&sector)?;
+        }
+        if hash != expected
+            || sequence == 0
+            || entries[ROOT].kind != Kind::Folder
+            || entries[ROOT].parent != ROOT
+            || entries[ROOT].name() != b"home"
+        {
+            return None;
+        }
+        for (index, entry) in entries.iter().enumerate().skip(1) {
+            if entry.kind == Kind::Empty {
+                continue;
+            }
+            if entries[1..index].iter().any(|sibling| {
+                sibling.kind != Kind::Empty
+                    && entry.parent == sibling.parent
+                    && entry.name().eq_ignore_ascii_case(sibling.name())
+            }) {
+                return None;
+            }
+            let mut parent = entry.parent;
+            for _ in 0..ENTRIES {
+                if parent == ROOT || entries[parent].kind != Kind::Folder {
+                    break;
+                }
+                parent = entries[parent].parent;
+            }
+            if parent != ROOT {
+                return None;
+            }
+        }
+        Some((entries, sequence))
+    }
+
+    pub fn persistent(&self) -> bool {
+        self.disk.is_some()
+    }
+
+    /// Write a fresh snapshot to the inactive bank and publish its header last.
+    fn save(&mut self) -> Result<(), &'static [u8]> {
+        let Some(disk) = &self.disk else {
+            return Ok(());
+        };
+        let (index, sequence) = match self.checkpoint {
+            None => (0, 1),
+            Some((active, seq)) => (
+                1 - active,
+                seq.checked_add(1)
+                    .ok_or(b"disk sequence exhausted" as &[u8])?,
+            ),
+        };
+        let bank = BANKS[index];
+        let mut hash = checksum(0x811c9dc5, &sequence.to_le_bytes());
+        for (index, entry) in self.entries.iter().enumerate() {
+            let sector = entry.encode();
+            hash = checksum(hash, &sector);
+            if !disk.write(bank + 1 + index as u8, &sector) {
+                return Err(b"disk write failed");
+            }
+        }
+        let mut header = [0; SECTOR];
+        header[..8].copy_from_slice(SNAPSHOT_MAGIC);
+        header[8..16].copy_from_slice(&sequence.to_le_bytes());
+        header[16..20].copy_from_slice(&hash.to_le_bytes());
+        if !disk.flush() || !disk.write(bank, &header) || !disk.flush() {
+            return Err(b"disk save failed");
+        }
+        self.checkpoint = Some((index, sequence));
+        log(format_args!("files: saved data disk snapshot {sequence}\n"));
+        Ok(())
+    }
+
+    pub fn entry(&self, id: Id) -> &Entry {
+        &self.entries[id]
+    }
+
+    pub fn children(&self, folder: Id) -> impl Iterator<Item = Id> + '_ {
+        self.entries
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter_map(move |(id, entry)| {
+                (entry.kind != Kind::Empty && entry.parent == folder).then_some(id)
+            })
+    }
+
+    fn check_name(
+        &self,
+        folder: Id,
+        name: &[u8],
+        exclude: Option<Id>,
+    ) -> Result<(), &'static [u8]> {
+        if !valid_name(name) {
+            return Err(b"invalid name");
+        }
+        if self
+            .children(folder)
+            .any(|id| Some(id) != exclude && self.entry(id).name().eq_ignore_ascii_case(name))
+        {
+            return Err(b"name already exists");
+        }
+        Ok(())
+    }
+
+    pub fn create(&mut self, parent: Id, name: &[u8], kind: Kind) -> Result<Id, &'static [u8]> {
+        let id = self.insert(parent, name, kind)?;
+        self.commit(id, Entry::EMPTY)?;
+        Ok(id)
+    }
+
+    fn insert(&mut self, parent: Id, name: &[u8], kind: Kind) -> Result<Id, &'static [u8]> {
+        self.check_name(parent, name, None)?;
+        let id = self
+            .entries
+            .iter()
+            .position(|entry| entry.kind == Kind::Empty)
+            .ok_or(b"volume is full" as &[u8])?;
+        self.entries[id] = Entry {
+            parent,
+            kind,
+            ..Entry::EMPTY
+        }
+        .with_name(name);
+        Ok(id)
+    }
+
+    pub fn rename(&mut self, id: Id, name: &[u8]) -> Result<(), &'static [u8]> {
+        self.check_name(self.entry(id).parent, name, Some(id))?;
+        let before = self.entries[id];
+        self.entries[id] = before.with_name(name);
+        self.commit(id, before)
+    }
+
+    pub fn remove(&mut self, id: Id) -> Result<(), &'static [u8]> {
+        if self.children(id).next().is_some() {
+            return Err(b"folder is not empty");
+        }
+        let before = core::mem::replace(&mut self.entries[id], Entry::EMPTY);
+        self.commit(id, before)
+    }
+
+    pub fn write(&mut self, id: Id, data: &[u8]) -> Result<(), &'static [u8]> {
+        let before = self.entries[id];
+        self.write_entry(id, data)?;
+        self.commit(id, before)
+    }
+
+    fn commit(&mut self, id: Id, before: Entry) -> Result<(), &'static [u8]> {
+        if let Err(error) = self.save() {
+            self.entries[id] = before;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn write_entry(&mut self, id: Id, data: &[u8]) -> Result<(), &'static [u8]> {
+        if self.entries[id].kind != Kind::File || data.len() > FILE_BYTES {
+            return Err(b"file is too large");
+        }
+        self.entries[id].data.fill(0);
+        self.entries[id].data[..data.len()].copy_from_slice(data);
+        self.entries[id].data_len = data.len();
+        Ok(())
+    }
+}

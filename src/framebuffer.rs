@@ -1,5 +1,48 @@
 use core::ptr::write_volatile;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Rect {
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
+}
+
+impl Rect {
+    pub const fn new(x: usize, y: usize, w: usize, h: usize) -> Self {
+        Self { x, y, w, h }
+    }
+    pub fn right(self) -> usize {
+        self.x + self.w
+    }
+    pub fn bottom(self) -> usize {
+        self.y + self.h
+    }
+    pub fn contains(self, x: usize, y: usize) -> bool {
+        x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
+    }
+    pub fn overlap(self, other: Self) -> Self {
+        let x = self.x.max(other.x);
+        let y = self.y.max(other.y);
+        Self::new(
+            x,
+            y,
+            self.right().min(other.right()).saturating_sub(x),
+            self.bottom().min(other.bottom()).saturating_sub(y),
+        )
+    }
+    pub fn union(self, other: Self) -> Self {
+        let x = self.x.min(other.x);
+        let y = self.y.min(other.y);
+        Self::new(
+            x,
+            y,
+            self.right().max(other.right()) - x,
+            self.bottom().max(other.bottom()) - y,
+        )
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum PixelFormat {
     Rgb,
@@ -13,11 +56,19 @@ pub struct Framebuffer {
     pub height: usize,
     pub stride: usize,
     pub format: PixelFormat,
+    pub clip: Rect,
 }
 
 impl Framebuffer {
+    pub fn clipped(&self, rect: Rect) -> Self {
+        Self {
+            clip: self.clip.overlap(rect),
+            ..*self
+        }
+    }
+
     pub fn pixel(&self, x: usize, y: usize, rgb: u32) {
-        if x >= self.width || y >= self.height {
+        if !self.clip.contains(x, y) {
             return;
         }
         let value = match self.format {
@@ -30,9 +81,11 @@ impl Framebuffer {
 
     pub fn rect(&self, x: usize, y: usize, width: usize, height: usize, gray: u8) {
         let shade = u32::from(gray) * 0x010101;
-        for row in y..y.saturating_add(height).min(self.height) {
-            for col in x..x.saturating_add(width).min(self.width) {
-                self.pixel(col, row, shade);
+        let visible = self.clip.overlap(Rect::new(x, y, width, height));
+        for row in visible.y..visible.bottom() {
+            let address = (self.base + (row * self.stride + visible.x) * 4) as *mut u32;
+            for col in 0..visible.w {
+                unsafe { write_volatile(address.add(col), shade) };
             }
         }
     }
@@ -58,6 +111,32 @@ impl Framebuffer {
 
 fn glyph(byte: u8) -> [u8; 7] {
     match byte {
+        b'A' => [14, 17, 17, 31, 17, 17, 17],
+        b'B' => [30, 17, 17, 30, 17, 17, 30],
+        b'C' => [14, 17, 16, 16, 16, 17, 14],
+        b'D' => [30, 17, 17, 17, 17, 17, 30],
+        b'E' => [31, 16, 16, 30, 16, 16, 31],
+        b'F' => [31, 16, 16, 30, 16, 16, 16],
+        b'G' => [14, 17, 16, 23, 17, 17, 14],
+        b'H' => [17, 17, 17, 31, 17, 17, 17],
+        b'I' => [14, 4, 4, 4, 4, 4, 14],
+        b'J' => [7, 2, 2, 2, 18, 18, 12],
+        b'K' => [17, 18, 20, 24, 20, 18, 17],
+        b'L' => [16, 16, 16, 16, 16, 16, 31],
+        b'M' => [17, 27, 21, 21, 17, 17, 17],
+        b'N' => [17, 25, 21, 19, 17, 17, 17],
+        b'O' => [14, 17, 17, 17, 17, 17, 14],
+        b'P' => [30, 17, 17, 30, 16, 16, 16],
+        b'Q' => [14, 17, 17, 17, 21, 18, 13],
+        b'R' => [30, 17, 17, 30, 20, 18, 17],
+        b'S' => [15, 16, 16, 14, 1, 1, 30],
+        b'T' => [31, 4, 4, 4, 4, 4, 4],
+        b'U' => [17, 17, 17, 17, 17, 17, 14],
+        b'V' => [17, 17, 17, 17, 17, 10, 4],
+        b'W' => [17, 17, 17, 21, 21, 21, 10],
+        b'X' => [17, 17, 10, 4, 10, 17, 17],
+        b'Y' => [17, 17, 10, 4, 4, 4, 4],
+        b'Z' => [31, 1, 2, 4, 8, 16, 31],
         b'a' => [0, 0, 14, 1, 15, 17, 15],
         b'b' => [16, 16, 22, 25, 17, 17, 30],
         b'c' => [0, 0, 14, 17, 16, 17, 14],
@@ -101,6 +180,13 @@ fn glyph(byte: u8) -> [u8; 7] {
         b'-' => [0, 0, 0, 14, 0, 0, 0],
         b'_' => [0, 0, 0, 0, 0, 0, 31],
         b'/' => [1, 2, 2, 4, 8, 8, 16],
+        b'<' => [0, 1, 2, 4, 2, 1, 0],
+        b'+' => [0, 4, 4, 31, 4, 4, 0],
+        b'!' => [4, 4, 4, 4, 4, 0, 4],
+        b',' => [0, 0, 0, 0, 4, 4, 8],
+        b'\'' => [4, 4, 8, 0, 0, 0, 0],
+        b'[' => [14, 8, 8, 8, 8, 8, 14],
+        b']' => [14, 2, 2, 2, 2, 2, 14],
         _ => [14, 17, 1, 2, 4, 0, 4],
     }
 }

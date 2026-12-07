@@ -5,11 +5,11 @@ use core::ptr::addr_of_mut;
 
 const COM1: u16 = 0x3f8;
 
-fn out(port: u16, value: u8) {
+pub(crate) fn out(port: u16, value: u8) {
     unsafe { asm!("out dx, al", in("dx") port, in("al") value, options(nomem, nostack)) }
 }
 
-fn input(port: u16) -> u8 {
+pub(crate) fn input(port: u16) -> u8 {
     let value: u8;
     unsafe { asm!("in al, dx", in("dx") port, out("al") value, options(nomem, nostack)) };
     value
@@ -126,47 +126,193 @@ pub fn halt() -> ! {
     unsafe { asm!("cli", "2: hlt", "jmp 2b", options(noreturn)) }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Character(u8),
+    Control(u8),
     Enter,
     Backspace,
     ShowTerminal,
-    HideTerminal,
+    ShowFiles,
+    Cycle,
+    Close,
+    Maximize,
+    NewFolder,
+    Rename,
+    Escape,
+    Up,
+    Down,
+    Left,
+    Right,
+    Delete,
+}
+
+pub struct Motion {
+    pub x: i32,
+    pub y: i32,
+    pub left: bool,
+}
+pub enum Event {
+    Key(Key),
+    Pointer(Motion),
 }
 
 #[derive(Default)]
-pub struct Keyboard {
+pub struct Input {
     extended: bool,
+    shift: u8,
+    control: u8,
+    packet: [u8; 3],
+    packet_len: usize,
 }
 
-impl Keyboard {
-    pub fn read(&mut self) -> Option<Key> {
+impl Input {
+    pub fn init_mouse(&mut self) -> bool {
+        fn command(port: u16, byte: u8) -> bool {
+            for _ in 0..16_384 {
+                let status = input(0x64);
+                if status != 0xff && status & 2 == 0 {
+                    out(port, byte);
+                    return true;
+                }
+            }
+            false
+        }
+        fn mouse(byte: u8) -> bool {
+            if !command(0x64, 0xd4) || !command(0x60, byte) {
+                return false;
+            }
+            for _ in 0..16_384 {
+                let status = input(0x64);
+                if status != 0xff && status & 1 != 0 {
+                    let response = input(0x60);
+                    if status & 0x20 != 0 {
+                        return response == 0xfa;
+                    }
+                }
+            }
+            false
+        }
+        command(0x64, 0xa8) && mouse(0xf6) && mouse(0xf4)
+    }
+
+    pub fn poll(&mut self) -> Option<Event> {
         let status = input(0x64);
         if status == 0xff || status & 1 == 0 {
             return None;
         }
-        let scan = input(0x60);
-        if status & 0xe0 != 0 {
+        let byte = input(0x60);
+        if status & 0xc0 != 0 {
             return None;
         }
+        if status & 0x20 != 0 {
+            self.mouse_packet(byte).map(Event::Pointer)
+        } else {
+            self.key(byte).map(Event::Key)
+        }
+    }
+
+    fn mouse_packet(&mut self, byte: u8) -> Option<Motion> {
+        if self.packet_len == 0 && byte & 8 == 0 {
+            return None;
+        }
+        self.packet[self.packet_len] = byte;
+        self.packet_len += 1;
+        if self.packet_len < 3 {
+            return None;
+        }
+        self.packet_len = 0;
+        let [flags, x, y] = self.packet;
+        let axis = |byte, sign, overflow| {
+            if flags & overflow != 0 {
+                return if flags & sign == 0 { 255 } else { -255 };
+            }
+            i32::from(byte) - if flags & sign != 0 { 256 } else { 0 }
+        };
+        Some(Motion {
+            x: axis(x, 0x10, 0x40),
+            y: -axis(y, 0x20, 0x80),
+            left: flags & 1 != 0,
+        })
+    }
+
+    fn key(&mut self, scan: u8) -> Option<Key> {
         if scan == 0xe0 {
             self.extended = true;
             return None;
         }
-        if core::mem::take(&mut self.extended) {
+        let extended = core::mem::take(&mut self.extended);
+        let code = scan & 0x7f;
+        let is_down = scan & 0x80 == 0;
+        if code == 0x1d {
+            let mask = if extended { 2 } else { 1 };
+            if is_down {
+                self.control |= mask;
+            } else {
+                self.control &= !mask;
+            }
             return None;
         }
-        Some(match scan {
-            0x01 => Key::HideTerminal,
+        if !extended && matches!(code, 0x2a | 0x36) {
+            let mask = if code == 0x2a { 1 } else { 2 };
+            if is_down {
+                self.shift |= mask;
+            } else {
+                self.shift &= !mask;
+            }
+            return None;
+        }
+        if !is_down {
+            return None;
+        }
+        if extended {
+            return Some(match code {
+                0x1c => Key::Enter,
+                0x48 => Key::Up,
+                0x50 => Key::Down,
+                0x4b => Key::Left,
+                0x4d => Key::Right,
+                0x53 => Key::Delete,
+                _ => return None,
+            });
+        }
+        Some(match code {
+            0x01 => Key::Escape,
             0x0e => Key::Backspace,
             0x1c => Key::Enter,
-            0x39 => Key::Character(b' '),
             0x3b => Key::ShowTerminal,
-            0x02..=0x0b => Key::Character(b"1234567890"[(scan - 0x02) as usize]),
-            0x10..=0x19 => Key::Character(b"qwertyuiop"[(scan - 0x10) as usize]),
-            0x1e..=0x26 => Key::Character(b"asdfghjkl"[(scan - 0x1e) as usize]),
-            0x2c..=0x32 => Key::Character(b"zxcvbnm"[(scan - 0x2c) as usize]),
-            _ => return None,
+            0x3c => Key::ShowFiles,
+            0x3d => Key::Cycle,
+            0x3e => Key::Close,
+            0x3f => Key::Maximize,
+            0x40 => Key::NewFolder,
+            0x41 => Key::Rename,
+            _ => {
+                let base = match code {
+                    0x02..=0x0d => b"1234567890-="[(code - 2) as usize],
+                    0x10..=0x1b => b"qwertyuiop[]"[(code - 0x10) as usize],
+                    0x1e..=0x29 => b"asdfghjkl;'`"[(code - 0x1e) as usize],
+                    0x2b..=0x35 => b"\\zxcvbnm,./"[(code - 0x2b) as usize],
+                    0x39 => b' ',
+                    _ => return None,
+                };
+                if self.control != 0 {
+                    return Some(Key::Control(base));
+                }
+                let byte = if self.shift == 0 {
+                    base
+                } else if base.is_ascii_lowercase() {
+                    base.to_ascii_uppercase()
+                } else {
+                    let normal = b"1234567890-=[]\\;'`,./";
+                    let shifted = b"!@#$%^&*()_+{}|:\"~<>?";
+                    normal
+                        .iter()
+                        .position(|&b| b == base)
+                        .map_or(base, |i| shifted[i])
+                };
+                Key::Character(byte)
+            }
         })
     }
 }

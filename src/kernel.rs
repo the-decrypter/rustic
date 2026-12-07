@@ -3,11 +3,13 @@ use core::fmt::{self, Write};
 use core::ptr::addr_of_mut;
 
 use crate::boot::BootInfo;
+use crate::files::{Action, Files};
 use crate::graphite::{Desktop, HISTORY_LEN, LINE_LEN};
-use crate::machine::{self, Key, Keyboard};
+use crate::machine::{self, Event, Input, Key};
 use crate::memory::FramePool;
+use crate::windows::App;
 
-const STACK_LEN: usize = 32 * 1024;
+const STACK_LEN: usize = 256 * 1024;
 
 #[repr(align(16))]
 struct Stack([u8; STACK_LEN]);
@@ -41,48 +43,77 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
         frames.available()
     ));
 
-    let desktop = info.framebuffer.map(|framebuffer| {
+    let mut input = Input::default();
+    let pointer = input.init_mouse();
+    machine::log(format_args!(
+        "graphite: ps/2 pointer {}\n",
+        if pointer { "ready" } else { "unavailable" }
+    ));
+    let mut desktop = info.framebuffer.map(|framebuffer| {
         machine::log(format_args!(
             "graphite: framebuffer {}x{}\n",
             framebuffer.width, framebuffer.height
         ));
-        Desktop::new(framebuffer)
+        Desktop::new(framebuffer, pointer)
     });
+    let mut files = Files::new();
     let mut shell = Shell::new(info, frames);
     if let Some(desktop) = &desktop {
-        desktop.background(true);
-        desktop.terminal(&shell.history, shell.line());
+        desktop.fit_files(&mut files);
+        desktop.render(desktop.full(), &files, &shell.history, shell.line());
     }
     machine::log(format_args!("rustic kernel: input ready\n> "));
 
-    let mut keyboard = Keyboard::default();
-    let mut visible = true;
     loop {
-        let key = keyboard.read().or_else(|| match machine::read_serial() {
+        if let Some(event) = input.poll() {
+            if let Some(desktop) = &mut desktop {
+                let damage = match event {
+                    Event::Pointer(motion) => desktop.motion(motion, &mut files),
+                    Event::Key(key) if desktop.shortcut(key, &mut files) => desktop.full(),
+                    Event::Key(key) => {
+                        let action = match desktop.active() {
+                            Some(App::Files) => files.key(key),
+                            Some(App::Editor) => {
+                                files.editor_key(key);
+                                Action::None
+                            }
+                            Some(App::Terminal) => {
+                                shell.handle(key);
+                                Action::None
+                            }
+                            None => continue,
+                        };
+                        desktop.action(action);
+                        if action == Action::None {
+                            desktop.active_rect()
+                        } else {
+                            desktop.full()
+                        }
+                    }
+                };
+                desktop.fit_files(&mut files);
+                desktop.render(damage, &files, &shell.history, shell.line());
+            } else if let Event::Key(key) = event {
+                shell.handle(key);
+            }
+            continue;
+        }
+        let key = match machine::read_serial() {
             Some(b'\r' | b'\n') => Some(Key::Enter),
             Some(8 | 127) => Some(Key::Backspace),
-            Some(27) => Some(Key::HideTerminal),
             Some(byte @ 32..=126) => Some(Key::Character(byte)),
             _ => None,
-        });
+        };
         let Some(key) = key else {
             for _ in 0..1024 {
                 core::hint::spin_loop();
             }
             continue;
         };
-        let was_visible = visible;
-        match key {
-            Key::ShowTerminal => visible = true,
-            Key::HideTerminal => visible = false,
-            _ => shell.handle(key),
-        }
+        shell.handle(key);
         if let Some(desktop) = &desktop {
-            if visible != was_visible {
-                desktop.background(visible);
-            }
-            if visible {
-                desktop.terminal(&shell.history, shell.line());
+            if let Some(rect) = desktop.rect(App::Terminal) {
+                desktop.render(rect, &files, &shell.history, shell.line());
             }
         }
     }
@@ -146,9 +177,12 @@ impl Shell {
                     "" => {}
                     "help" => {
                         self.record(format_args!("help  about  memory  clear"));
-                        self.record(format_args!("esc hides  f1 opens"));
+                        self.record(format_args!("f1 terminal  f2 files"));
                     }
-                    "about" => self.record(format_args!("rustic 0.1.0 / x86-64")),
+                    "about" => self.record(format_args!(
+                        "rustic {} / x86-64",
+                        env!("CARGO_PKG_VERSION")
+                    )),
                     "memory" => {
                         let mib = self.info.conventional_pages / 256;
                         let count = self.info.descriptors;

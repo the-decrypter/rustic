@@ -451,8 +451,32 @@ impl Files {
             };
         } else {
             self.editor.edit(key, view);
+            if let Some(id) = self.editor.id {
+                self.editor.dirty = self.editor.text() != self.storage.entry(id).data();
+            }
         }
     }
+}
+
+const EDIT_HISTORY: usize = 16;
+
+#[derive(Clone, Copy)]
+struct Edit {
+    index: usize,
+    byte: u8,
+    before: usize,
+    after: usize,
+    inserted: bool,
+}
+
+impl Edit {
+    const EMPTY: Self = Self {
+        index: 0,
+        byte: 0,
+        before: 0,
+        after: 0,
+        inserted: false,
+    };
 }
 
 pub struct Editor {
@@ -463,6 +487,9 @@ pub struct Editor {
     pub cursor: usize,
     pub first_row: usize,
     preferred_column: Option<(usize, usize)>,
+    history: [Edit; EDIT_HISTORY],
+    history_len: usize,
+    applied_edits: usize,
     pub dirty: bool,
     pub message: &'static [u8],
 }
@@ -477,6 +504,9 @@ impl Editor {
             cursor: 0,
             first_row: 0,
             preferred_column: None,
+            history: [Edit::EMPTY; EDIT_HISTORY],
+            history_len: 0,
+            applied_edits: 0,
             dirty: false,
             message: b"",
         }
@@ -581,11 +611,10 @@ impl Editor {
             }
             Key::DocumentHome => self.cursor = 0,
             Key::DocumentEnd => self.cursor = self.len,
-            Key::Backspace if self.cursor > 0 => {
-                self.cursor -= 1;
-                self.delete();
-            }
-            Key::Delete if self.cursor < self.len => self.delete(),
+            Key::Backspace if self.cursor > 0 => self.delete(self.cursor - 1),
+            Key::Delete if self.cursor < self.len => self.delete(self.cursor),
+            Key::Control(b'z') => self.undo(),
+            Key::Control(b'y') => self.redo(),
             Key::Enter => self.insert(b'\n'),
             Key::Character(byte) => self.insert(byte),
             _ => {}
@@ -597,20 +626,60 @@ impl Editor {
             self.message = b"note is full";
             return;
         }
-        self.data
-            .copy_within(self.cursor..self.len, self.cursor + 1);
-        self.data[self.cursor] = byte;
-        self.cursor += 1;
-        self.len += 1;
-        self.dirty = true;
-        self.message = b"";
+        self.record_edit(Edit {
+            index: self.cursor,
+            byte,
+            before: self.cursor,
+            after: self.cursor + 1,
+            inserted: true,
+        });
     }
 
-    fn delete(&mut self) {
-        self.data
-            .copy_within(self.cursor + 1..self.len, self.cursor);
-        self.len -= 1;
-        self.dirty = true;
+    fn delete(&mut self, index: usize) {
+        self.record_edit(Edit {
+            index,
+            byte: self.data[index],
+            before: self.cursor,
+            after: index,
+            inserted: false,
+        });
+    }
+
+    fn record_edit(&mut self, edit: Edit) {
+        if self.applied_edits == self.history.len() {
+            self.history.rotate_left(1);
+            self.applied_edits -= 1;
+        }
+        self.history[self.applied_edits] = edit;
+        self.applied_edits += 1;
+        self.history_len = self.applied_edits;
+        self.apply_edit(edit, true);
+    }
+
+    fn undo(&mut self) {
+        if self.applied_edits != 0 {
+            self.applied_edits -= 1;
+            self.apply_edit(self.history[self.applied_edits], false);
+        }
+    }
+
+    fn redo(&mut self) {
+        if self.applied_edits < self.history_len {
+            self.apply_edit(self.history[self.applied_edits], true);
+            self.applied_edits += 1;
+        }
+    }
+
+    fn apply_edit(&mut self, edit: Edit, forward: bool) {
+        if edit.inserted == forward {
+            self.data.copy_within(edit.index..self.len, edit.index + 1);
+            self.data[edit.index] = edit.byte;
+            self.len += 1;
+        } else {
+            self.data.copy_within(edit.index + 1..self.len, edit.index);
+            self.len -= 1;
+        }
+        self.cursor = if forward { edit.after } else { edit.before };
         self.message = b"";
     }
 }

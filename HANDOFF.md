@@ -1,6 +1,6 @@
 # Rustic Graphite handoff
 
-Graphite v0.35.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, interrupt-driven input, an ELF loader with read-only file access, and a bounded background user task queue.
+Graphite v0.36.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, interrupt-driven input, an ELF loader with read-only file access, and a bounded background user task queue.
 
 ## Implementation
 
@@ -87,6 +87,8 @@ The gate exercises legacy volumes in the main suites and attaches a separate ver
 Editor shares one wrapped-row layout between rendering and vertical navigation. Up and Down retain a preferred column across short rows and use the current width after a resize. Page Up and Page Down move by the number of visible rows. The viewport keeps its top row until the caret leaves the visible area or the window geometry changes. Each VM inserts text on a wrapped row, beyond a shorter row, and one page down. It also compares screenshots across a page jump and checks the exact reopened bytes.
 
 Editor uses newline-delimited lines for Home and End. With Ctrl held, those keys move to the document boundaries. Both VM suites insert text after all four jumps and verify the exact saved positions.
+
+Editor tracks up to 16 recent insertions or deletions. Ctrl+Z and Ctrl+Y restore the bytes and caret positions. A new edit discards any redo steps. Saving keeps the session history, and the dirty indicator compares the current text with the saved bytes. Both Windows VMs save after two undos, redo the edits, and verify that redoing to the saved text allows Editor to close.
 
 Files uses the current list height when paging and scrolls just enough to keep the selected row visible. Home and End select the first and last entries. Both VMs open the expected files after paging at the default and maximized sizes and restoring the window.
 

@@ -24,6 +24,7 @@ impl Job {
         executable: Executable<'_>,
         argument: u64,
         name: &[u8],
+        launch: &[u8],
     ) -> Self {
         paging::prepare(space, executable.code, executable.data);
         let mut label = [0; NAME];
@@ -31,7 +32,7 @@ impl Job {
         Self {
             context: Context::new(argument, executable.entry_offset),
             name: label,
-            files: FileTable::new(),
+            files: FileTable::new(launch),
             outcome: Outcome::new(),
             preempted: false,
             remaining: MAX_SLICES,
@@ -48,6 +49,7 @@ impl Job {
             },
             argument,
             b"built-in demo",
+            b"",
         )
     }
 }
@@ -77,9 +79,20 @@ impl Queue {
         ];
     }
 
-    pub fn enqueue(&mut self, executable: Executable<'_>, name: &[u8]) -> Option<usize> {
+    pub fn enqueue(
+        &mut self,
+        executable: Executable<'_>,
+        name: &[u8],
+        argument: &[u8],
+    ) -> Option<usize> {
         let index = self.jobs.iter().position(Option::is_none)?;
-        self.jobs[index] = Some(Job::new(paging::BACKGROUND[index], executable, 0, name));
+        self.jobs[index] = Some(Job::new(
+            paging::BACKGROUND[index],
+            executable,
+            0,
+            name,
+            argument,
+        ));
         Some(index + 1)
     }
 

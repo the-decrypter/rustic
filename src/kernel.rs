@@ -143,7 +143,7 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
                 };
                 if let Action::Launch(id) = action {
                     let executable = files.storage.entry(id);
-                    files.message = match shell.queue_executable(executable) {
+                    files.message = match shell.queue_executable(executable, b"") {
                         Ok(()) => b"running. output in terminal",
                         Err(message) => message.as_bytes(),
                     };
@@ -306,6 +306,9 @@ impl Shell {
                         b"\x09\x11\x18projects/made.txtupdated by a native task",
                     ),
                     "jobs" => self.queue_jobs(),
+                    "sample args" => {
+                        self.write_sample(files, "words.elf", user::words_image(), b"")
+                    }
                     "tasks" => self.list_tasks(),
                     "stop" => self.record(format_args!("stop <slot>")),
                     command if command.starts_with("stop ") => {
@@ -337,7 +340,7 @@ impl Shell {
             "limit" => user::Program::Spin,
             _ => user::Program::Demo,
         };
-        let outcome = user::run(program, &files.storage);
+        let outcome = user::run(program, &files.storage, b"");
         self.report_user(outcome, files);
     }
 
@@ -358,28 +361,34 @@ impl Shell {
         }
     }
 
-    fn exec_file(&mut self, files: &mut Files, path: &str, background: bool) {
+    fn exec_file(&mut self, files: &mut Files, command: &str, background: bool) {
         if !self.user_ready || !self.timer_online {
             self.record(format_args!("user mode or runtime timer unavailable"));
             return;
         }
+        let (path, argument) = command
+            .split_once(':')
+            .map_or((command, ""), |(path, argument)| {
+                (path.trim(), argument.trim())
+            });
+        let argument = argument.as_bytes();
         let Some(entry) = files.storage.file_entry_at(path.as_bytes()) else {
             self.record(format_args!("executable file not found"));
             return;
         };
         if background {
-            if let Err(message) = self.queue_executable(entry) {
+            if let Err(message) = self.queue_executable(entry, argument) {
                 self.record(format_args!("{message}"));
             }
         } else if let Some(program) = crate::elf::load(entry.data()) {
-            let outcome = user::run(user::Program::File(program), &files.storage);
+            let outcome = user::run(user::Program::File(program), &files.storage, argument);
             self.report_user(outcome, files);
         } else {
             self.record(format_args!("unsupported or invalid ELF executable"));
         }
     }
 
-    fn queue_executable(&mut self, entry: &Entry) -> Result<(), &'static str> {
+    fn queue_executable(&mut self, entry: &Entry, argument: &[u8]) -> Result<(), &'static str> {
         if !self.user_ready || !self.timer_online {
             return Err("user mode or runtime timer unavailable");
         }
@@ -387,7 +396,7 @@ impl Shell {
             crate::elf::load(entry.data()).ok_or("unsupported or invalid ELF executable")?;
         let id = self
             .jobs
-            .enqueue(program, entry.name())
+            .enqueue(program, entry.name(), argument)
             .ok_or("background queue full")?;
         self.record(format_args!("background ELF queued as task {id}"));
         Ok(())

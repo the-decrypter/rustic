@@ -66,7 +66,9 @@ class Guest:
     def type_text(self, text):
         names = {" ": "spc", ".": "dot"}
         for char in text:
-            if char.isupper():
+            if char == ":":
+                self.key("shift", "semicolon")
+            elif char.isupper():
                 self.key("shift", char.lower())
             else:
                 self.key(names.get(char, char))

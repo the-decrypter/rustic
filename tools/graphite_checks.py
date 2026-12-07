@@ -198,6 +198,7 @@ def verify_creation(vm, output, persistent=True):
         vm.key("ret")
         for marker in markers:
             vm.serial.expect(marker)
+    verify_launch_text(vm)
     vm.type_text("run")
     vm.key("ret")
     vm.serial.expect("hello from user mode")
@@ -298,6 +299,21 @@ def verify_native_update(vm, foreground):
         raise RuntimeError(f"Expected exactly one of the overlapping writes to commit: {result!r}")
     vm.key("f1")
     vm.serial.expect("graphite: focused Terminal")
+
+
+def verify_launch_text(vm):
+    vm.type_fast("sample args\n")
+    vm.serial.expect("created /words.elf")
+    for command, line, status in (
+        ("exec words.elf", b"no launch text", "user exit code 44"),
+        ("exec words.elf: your note", b"your note", "user exit code 44"),
+        ("bg words.elf: another note", b"another note", "task 1 exited 44"),
+        ("bg words.elf", b"no launch text", "task 1 exited 44"),
+    ):
+        vm.type_text(command)
+        vm.key("ret")
+        vm.serial.expect_pattern(rb"(?m)^" + re.escape(line) + rb"\r?$")
+        vm.serial.expect(status)
 
 
 def verify_elf_launch(vm):

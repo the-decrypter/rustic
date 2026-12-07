@@ -327,6 +327,22 @@ global_asm!(
     "16:", "mov ecx, 2",
     "17:", "mov eax, 1", "int 0x80", "ud2",
     "rustic_create_program_end:",
+    ".globl rustic_words_program", ".globl rustic_words_program_end",
+    "rustic_words_program:",
+    "mov eax, 10", "xor edx, edx", "int 0x80",
+    "test rax, rax", "jz 18f",
+    "cmp rax, 48", "ja 19f",
+    "mov r12, rax", "mov rdx, rax", "xor ecx, ecx", "mov eax, 10", "int 0x80",
+    "cmp rax, -1", "jne 19f",
+    "movabs rcx, {words_buffer}", "mov rdx, r12", "mov eax, 10", "int 0x80",
+    "cmp rax, r12", "jne 19f", "jmp 20f",
+    "18:", "lea rcx, [rip + 22f]", "mov r12d, 14", "mov rdx, r12",
+    "20:", "mov eax, 2", "int 0x80", "cmp rax, r12", "jne 19f",
+    "mov ecx, 44", "jmp 21f",
+    "19:", "mov ecx, 2",
+    "21:", "mov eax, 1", "int 0x80", "ud2",
+    "22:", ".ascii \"no launch text\"",
+    "rustic_words_program_end:",
     ".globl rustic_job_start", ".globl rustic_job_end",
     "rustic_job_start:",
     "mov r12, rcx", "lea r13, [rcx + 40]", "movabs rbx, {file_name}",
@@ -352,6 +368,7 @@ global_asm!(
     ".text",
     file_name = const crate::paging::USER_DATA,
     result = const crate::paging::USER_DATA + 32,
+    words_buffer = const crate::paging::USER_DATA + 16,
 );
 
 unsafe extern "C" {
@@ -365,6 +382,8 @@ unsafe extern "C" {
     static rustic_seek_program_end: u8;
     static rustic_create_program: u8;
     static rustic_create_program_end: u8;
+    static rustic_words_program: u8;
+    static rustic_words_program_end: u8;
     static rustic_job_start: u8;
     static rustic_job_end: u8;
 }
@@ -390,6 +409,12 @@ pub fn seek_image() -> &'static [u8] {
 pub fn create_image() -> &'static [u8] {
     let entry = addr_of!(rustic_create_program);
     let size = addr_of!(rustic_create_program_end) as usize - entry as usize;
+    unsafe { core::slice::from_raw_parts(entry, size) }
+}
+
+pub fn words_image() -> &'static [u8] {
+    let entry = addr_of!(rustic_words_program);
+    let size = addr_of!(rustic_words_program_end) as usize - entry as usize;
     unsafe { core::slice::from_raw_parts(entry, size) }
 }
 
@@ -523,7 +548,7 @@ pub(crate) extern "efiapi" fn preempt() {
     );
 }
 
-pub fn run(program: Program<'_>, volume: &Storage) -> Outcome {
+pub fn run(program: Program<'_>, volume: &Storage, argument: &[u8]) -> Outcome {
     let offset_of = |entry: *const u8| entry as usize - addr_of!(rustic_user_start) as usize;
     let (image, data, offset, probe): (&[u8], &[u8], usize, usize) = match program {
         Program::Demo => (image(), &[], 0, 0),
@@ -542,7 +567,7 @@ pub fn run(program: Program<'_>, volume: &Storage) -> Outcome {
     }
     let deadline = crate::machine::ticks().saturating_add(crate::machine::TIMER_HZ / 2);
     DEADLINE.store(deadline, Ordering::Release);
-    let mut files = user_files::FileTable::new();
+    let mut files = user_files::FileTable::new(argument);
     let handles = user_files::attach(volume, &mut files);
     let status = unsafe { enter(USER_CODE + offset, USER_STACK_TOP, probe) };
     drop(handles);
@@ -593,6 +618,7 @@ extern "efiapi" fn syscall(first: usize, second: usize, third: usize, number: us
         7 => user_files::seek(first, second as isize, third),
         8 => user_files::stage_write(first, second, third, false),
         9 => user_files::stage_write(first, second, third, true),
+        10 => user_files::launch_text(first, second),
         _ => usize::MAX,
     }
 }

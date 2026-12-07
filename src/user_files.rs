@@ -7,6 +7,7 @@ use crate::storage::{FILE_BYTES, FileRevision, Storage, valid_name};
 const FIRST_FD: usize = 3;
 const HANDLE_COUNT: usize = 4;
 const PATH_BYTES: usize = 96;
+const ARG_BYTES: usize = 64;
 
 #[derive(Clone, Copy)]
 struct Handle {
@@ -29,6 +30,8 @@ static mut VOLUME: *const Storage = null();
 pub(crate) struct FileTable {
     handles: [Handle; HANDLE_COUNT],
     write: Option<PendingWrite>,
+    argument: [u8; ARG_BYTES],
+    argument_len: usize,
 }
 
 pub(crate) struct PendingWrite {
@@ -58,10 +61,14 @@ impl PendingWrite {
 }
 
 impl FileTable {
-    pub fn new() -> Self {
+    pub fn new(argument: &[u8]) -> Self {
+        let mut bytes = [0; ARG_BYTES];
+        bytes[..argument.len()].copy_from_slice(argument);
         Self {
             handles: [Handle::EMPTY; HANDLE_COUNT],
             write: None,
+            argument: bytes,
+            argument_len: argument.len(),
         }
     }
 
@@ -218,4 +225,16 @@ pub fn stage_write(address: usize, path_len: usize, len: usize, replace: bool) -
     let operation = if replace { "update" } else { "creation" };
     crate::machine::log(format_args!("user: file {operation} staged\n"));
     0
+}
+
+pub fn launch_text(destination: usize, capacity: usize) -> usize {
+    let files = unsafe { &*HANDLES };
+    let len = files.argument_len;
+    if capacity == 0 || len == 0 {
+        return len;
+    }
+    if capacity < len || !paging::write_user_bytes(destination, &files.argument[..len]) {
+        return usize::MAX;
+    }
+    len
 }

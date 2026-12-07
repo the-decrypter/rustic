@@ -13,6 +13,7 @@ KEYS = {char: (code,) for row, first in (("qwertyuiop", 0x10), ("asdfghjkl", 0x1
         for code, char in enumerate(row, first)}
 KEYS.update({f"f{i}": (0x3a + i,) for i in range(1, 8)})
 KEYS.update({char: (code,) for code, char in enumerate("1234567890", 0x02)})
+KEYS[";"] = (0x27,)
 KEYS.update({"ret": (0x1c,), "esc": (0x01,), "backspace": (0x0e,), "ctrl": (0x1d,),
              "shift": (0x2a,), " ": (0x39,), ".": (0x34,), "down": (0xe0, 0x50), "up": (0xe0, 0x48),
              "delete": (0xe0, 0x53)})
@@ -47,7 +48,12 @@ class Guest:
 
     def type_text(self, text):
         for char in text:
-            self.key("shift", char.lower()) if char.isupper() else self.key(char)
+            if char == ":":
+                self.key("shift", ";")
+            elif char.isupper():
+                self.key("shift", char.lower())
+            else:
+                self.key(char)
 
     def screenshot(self, path):
         self.call("controlvm", self.vm, "screenshotpng", str(path.resolve()))

@@ -40,4 +40,4 @@ The kernel is single-core with interrupts generally disabled. The IDT routes fau
 
 ## Distribution
 
-The ISO, source archive, checksum, and VM screenshot accompany this handoff. The source also has a local Git commit. GitHub publication and licensing selection are pending.
+The development release includes the ISO, source archive, checksum, and VM screenshot. See [GitHub Releases](https://github.com/the-decrypter/rustic/releases) for published builds. Licensing selection is pending.

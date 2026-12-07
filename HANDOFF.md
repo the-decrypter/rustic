@@ -1,6 +1,6 @@
 # Rustic Graphite handoff
 
-Graphite v0.21.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, interrupt-driven input, an ELF loader with read-only file access, and a bounded background user task queue.
+Graphite v0.22.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, interrupt-driven input, an ELF loader with read-only file access, and a bounded background user task queue.
 
 ## Implementation
 
@@ -38,6 +38,8 @@ Call 3 opens a volume path with pointer and length in `rcx` and `rdx` and return
 
 Call 7 seeks within an open descriptor. Put the descriptor in `rcx`, the signed byte offset in `rdx`, and the origin in `r8` (0 for start, 1 for current position, or 2 for end). It returns the new position, including EOF, or `-1` and leaves the position unchanged. It uses the descriptor's file snapshot.
 
+Call 8 stages the creation of one file in the volume root. Put a pointer to the filename bytes immediately followed by the file bytes in `rcx`, the filename length in `rdx`, and the file length in `r8`. It validates the user buffers, the 24-byte name limit and the 480-byte file limit. It returns 0 for a staged request or `-1` on failure. A zero exit status commits the request through the storage snapshot transaction. Terminal reports the commit result. An existing file is preserved, and stopping or faulting a task discards its request.
+
 The VDI or raw data image is dedicated to Rustic. The IDE driver checks sector zero for the Rustic marker before issuing writes. The volume alternates between two checksummed snapshots and flushes data before publishing the new snapshot header. If the newest snapshot has damaged data, the prior valid one is used. If both fail validation, the disk is left intact and Files uses session storage. The snapshot format is specific to this development build.
 
 ## Verification
@@ -55,6 +57,8 @@ The `jobs` smoke check requires two distinct background CR3 values, both separat
 Both VM suites also list two running tasks, stop one after preemption, reuse the freed slot for the disk-backed sample, and verify that the other task still completes.
 
 Both suites run the stored seek sample in the foreground and background. It exercises absolute, relative, and end-relative seek, confirms that a rejected seek leaves its position intact, reads the expected bytes, and confirms that reading at EOF returns zero.
+
+Both suites stop a process after it stages a file, then run it to completion and verify that it creates the file. They also check an invalid user pointer, repeated staging in one process, a name collision, exact persisted bytes, and reopening the created file in Files after a cold boot.
 
 The Windows gate also tests booting from a GPT disk without a DVD when given a boot image. The QEMU check reopens a file from the separate Rustic data disk. The VirtualBox check converts the raw boot image to a VDI, boots it, and opens a folder in Files with a separate data VDI attached. The boot image has primary and backup GPT tables and a FAT32 EFI system partition. [UEFI media access specification](https://uefi.org/specs/UEFI/2.11/13_Protocols_Media_Access.html)
 

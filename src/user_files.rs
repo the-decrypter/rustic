@@ -2,7 +2,7 @@ use core::marker::PhantomData;
 use core::ptr::{addr_of, addr_of_mut, null};
 
 use crate::paging;
-use crate::storage::{FILE_BYTES, Storage};
+use crate::storage::{FILE_BYTES, NAME, ROOT, Storage, valid_name};
 
 const FIRST_FD: usize = 3;
 const HANDLE_COUNT: usize = 4;
@@ -26,11 +26,39 @@ impl Handle {
 }
 
 static mut VOLUME: *const Storage = null();
-pub(crate) struct FileTable([Handle; HANDLE_COUNT]);
+pub(crate) struct FileTable {
+    handles: [Handle; HANDLE_COUNT],
+    create: Option<PendingCreate>,
+}
+
+pub(crate) struct PendingCreate {
+    name: [u8; NAME],
+    name_len: usize,
+    bytes: [u8; FILE_BYTES],
+    len: usize,
+}
+
+impl PendingCreate {
+    pub fn name(&self) -> &[u8] {
+        &self.name[..self.name_len]
+    }
+
+    pub fn commit(&self, volume: &mut Storage) -> Result<(), &'static [u8]> {
+        volume.create_file(ROOT, self.name(), &self.bytes[..self.len])?;
+        Ok(())
+    }
+}
 
 impl FileTable {
     pub fn new() -> Self {
-        Self([Handle::EMPTY; HANDLE_COUNT])
+        Self {
+            handles: [Handle::EMPTY; HANDLE_COUNT],
+            create: None,
+        }
+    }
+
+    pub fn take_create(&mut self) -> Option<PendingCreate> {
+        self.create.take()
     }
 }
 
@@ -77,7 +105,7 @@ pub fn open(path_address: usize, path_len: usize) -> usize {
     let Some(bytes) = volume.file_at(&path[..path_len]) else {
         return usize::MAX;
     };
-    let handles = unsafe { &mut (*HANDLES).0 };
+    let handles = unsafe { &mut (*HANDLES).handles };
     let Some(index) = handles.iter().position(|handle| !handle.open) else {
         return usize::MAX;
     };
@@ -94,7 +122,7 @@ fn slot(descriptor: usize) -> Option<*mut Handle> {
     if index >= HANDLE_COUNT {
         return None;
     }
-    let handle = unsafe { addr_of_mut!((*HANDLES).0).cast::<Handle>().add(index) };
+    let handle = unsafe { addr_of_mut!((*HANDLES).handles).cast::<Handle>().add(index) };
     unsafe { (*handle).open }.then_some(handle)
 }
 
@@ -142,4 +170,31 @@ pub fn seek(descriptor: usize, offset: isize, origin: usize) -> usize {
     };
     handle.cursor = target;
     target
+}
+
+pub fn stage_create(address: usize, name_len: usize, len: usize) -> usize {
+    if !(1..=NAME).contains(&name_len) || len > FILE_BYTES {
+        return usize::MAX;
+    }
+    let Some(data_address) = address.checked_add(name_len) else {
+        return usize::MAX;
+    };
+    let files = unsafe { &mut *HANDLES };
+    let mut create = PendingCreate {
+        name: [0; NAME],
+        name_len,
+        bytes: [0; FILE_BYTES],
+        len,
+    };
+    let name = &mut create.name[..name_len];
+    if files.create.is_some()
+        || !paging::copy_user_bytes(address, name)
+        || !valid_name(name)
+        || (len != 0 && !paging::copy_user_bytes(data_address, &mut create.bytes[..len]))
+    {
+        return usize::MAX;
+    }
+    files.create = Some(create);
+    crate::machine::log(format_args!("user: file creation staged\n"));
+    0
 }

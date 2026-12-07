@@ -32,6 +32,7 @@ pub enum Program<'a> {
 
 pub struct Outcome {
     pub status: usize,
+    pub(crate) create: Option<user_files::PendingCreate>,
     output: [u8; OUTPUT_CAPACITY],
     len: usize,
 }
@@ -40,6 +41,7 @@ impl Outcome {
     pub(crate) fn new() -> Self {
         Self {
             status: 0,
+            create: None,
             output: [0; OUTPUT_CAPACITY],
             len: 0,
         }
@@ -310,6 +312,20 @@ global_asm!(
     "12:", "mov ecx, 2",
     "13:", "mov eax, 1", "int 0x80", "ud2",
     "rustic_seek_program_end:",
+    ".globl rustic_create_program", ".globl rustic_create_program_end",
+    "rustic_create_program:",
+    "mov eax, 8", "xor ecx, ecx", "mov edx, 8", "mov r8d, 23", "int 0x80",
+    "cmp rax, -1", "jne 16f",
+    "mov eax, 8", "lea rcx, [rip + 14f]", "mov edx, 8", "mov r8d, 23", "int 0x80",
+    "test rax, rax", "jnz 16f",
+    "mov eax, 8", "int 0x80", "cmp rax, -1", "jne 16f",
+    "mov eax, 6", "int 0x80", "lea r14, [rax + 35]",
+    "15:", "pause", "mov eax, 6", "int 0x80", "cmp rax, r14", "jb 15b",
+    "xor ecx, ecx", "jmp 17f",
+    "16:", "mov ecx, 2",
+    "17:", "mov eax, 1", "int 0x80", "ud2",
+    "14:", ".ascii \"made.txtnative file from Rustic\"",
+    "rustic_create_program_end:",
     ".globl rustic_job_start", ".globl rustic_job_end",
     "rustic_job_start:",
     "mov r12, rcx", "lea r13, [rcx + 40]", "movabs rbx, {file_name}",
@@ -346,6 +362,8 @@ unsafe extern "C" {
     static rustic_disk_program_end: u8;
     static rustic_seek_program: u8;
     static rustic_seek_program_end: u8;
+    static rustic_create_program: u8;
+    static rustic_create_program_end: u8;
     static rustic_job_start: u8;
     static rustic_job_end: u8;
 }
@@ -365,6 +383,12 @@ pub fn disk_image() -> &'static [u8] {
 pub fn seek_image() -> &'static [u8] {
     let entry = addr_of!(rustic_seek_program);
     let size = addr_of!(rustic_seek_program_end) as usize - entry as usize;
+    unsafe { core::slice::from_raw_parts(entry, size) }
+}
+
+pub fn create_image() -> &'static [u8] {
+    let entry = addr_of!(rustic_create_program);
+    let size = addr_of!(rustic_create_program_end) as usize - entry as usize;
     unsafe { core::slice::from_raw_parts(entry, size) }
 }
 
@@ -523,6 +547,7 @@ pub fn run(program: Program<'_>, volume: &Storage) -> Outcome {
     drop(handles);
     Outcome {
         status,
+        create: files.take_create(),
         output: unsafe { addr_of!(OUTPUT).read() },
         len: unsafe { OUTPUT_LEN },
     }
@@ -565,6 +590,7 @@ extern "efiapi" fn syscall(first: usize, second: usize, third: usize, number: us
         5 => user_files::close(first),
         6 => crate::machine::ticks() as usize,
         7 => user_files::seek(first, second as isize, third),
+        8 => user_files::stage_create(first, second, third),
         _ => usize::MAX,
     }
 }

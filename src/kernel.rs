@@ -119,6 +119,8 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
                         (desktop.full(), Action::None)
                     }
                     Event::Key(key) => {
+                        let refresh_files =
+                            desktop.active() == Some(App::Terminal) && matches!(key, Key::Enter);
                         let action = match desktop.active() {
                             Some(App::Files) => files.key(key),
                             Some(App::Editor) => {
@@ -131,7 +133,7 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
                             }
                             None => continue,
                         };
-                        let damage = if action == Action::None {
+                        let damage = if action == Action::None && !refresh_files {
                             desktop.active_rect()
                         } else {
                             desktop.full()
@@ -164,11 +166,9 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
             _ => None,
         };
         let Some(key) = key else {
-            if shell.advance_jobs(&files.storage) {
+            if shell.advance_jobs(&mut files.storage) {
                 if let Some(desktop) = &desktop {
-                    if let Some(rect) = desktop.rect(App::Terminal) {
-                        desktop.render(rect, &files, &shell.history, shell.line());
-                    }
+                    desktop.render(desktop.full(), &files, &shell.history, shell.line());
                 }
             }
             machine::idle(timer_online, input.interrupt_driven);
@@ -176,7 +176,9 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
         };
         shell.handle(key, &mut files.storage);
         if let Some(desktop) = &desktop {
-            if let Some(rect) = desktop.rect(App::Terminal) {
+            if matches!(key, Key::Enter) {
+                desktop.render(desktop.full(), &files, &shell.history, shell.line());
+            } else if let Some(rect) = desktop.rect(App::Terminal) {
                 desktop.render(rect, &files, &shell.history, shell.line());
             }
         }
@@ -279,6 +281,9 @@ impl Shell {
                     "run" | "guard" | "limit" => self.run_user(input.trim(), storage),
                     "sample" => self.write_sample(storage, "demo.elf", user::disk_image()),
                     "sample seek" => self.write_sample(storage, "seek.elf", user::seek_image()),
+                    "sample create" => {
+                        self.write_sample(storage, "create.elf", user::create_image())
+                    }
                     "jobs" => self.queue_jobs(),
                     "tasks" => self.list_tasks(),
                     "stop" => self.record(format_args!("stop <slot>")),
@@ -301,7 +306,7 @@ impl Shell {
         }
     }
 
-    fn run_user(&mut self, command: &str, storage: &Storage) {
+    fn run_user(&mut self, command: &str, storage: &mut Storage) {
         if !self.user_ready || !self.timer_online {
             self.record(format_args!("user mode or runtime timer unavailable"));
             return;
@@ -311,7 +316,8 @@ impl Shell {
             "limit" => user::Program::Spin,
             _ => user::Program::Demo,
         };
-        self.report_user(program, storage);
+        let outcome = user::run(program, storage);
+        self.report_user(outcome, storage);
     }
 
     fn write_sample(&mut self, storage: &mut Storage, name: &str, code: &[u8]) {
@@ -329,7 +335,7 @@ impl Shell {
         }
     }
 
-    fn exec_file(&mut self, storage: &Storage, path: &str, background: bool) {
+    fn exec_file(&mut self, storage: &mut Storage, path: &str, background: bool) {
         if !self.user_ready || !self.timer_online {
             self.record(format_args!("user mode or runtime timer unavailable"));
             return;
@@ -343,7 +349,8 @@ impl Shell {
                 self.record(format_args!("{message}"));
             }
         } else if let Some(program) = crate::elf::load(entry.data()) {
-            self.report_user(user::Program::File(program), storage);
+            let outcome = user::run(user::Program::File(program), storage);
+            self.report_user(outcome, storage);
         } else {
             self.record(format_args!("unsupported or invalid ELF executable"));
         }
@@ -363,8 +370,8 @@ impl Shell {
         Ok(())
     }
 
-    fn report_user(&mut self, program: user::Program<'_>, storage: &Storage) {
-        let outcome = user::run(program, storage);
+    fn report_user(&mut self, outcome: user::Outcome, storage: &mut Storage) {
+        self.commit_user_file(&outcome, storage);
         for line in outcome.output().lines() {
             self.record(format_args!("{line}"));
         }
@@ -377,6 +384,25 @@ impl Shell {
             self.record(format_args!("kernel memory denied to user mode"));
         } else {
             self.record(format_args!("user exit code {status}"));
+        }
+    }
+
+    fn commit_user_file(&mut self, outcome: &user::Outcome, storage: &mut Storage) {
+        if outcome.status != 0 {
+            return;
+        }
+        let Some(create) = &outcome.create else {
+            return;
+        };
+        match create.commit(storage) {
+            Ok(()) => {
+                let name = core::str::from_utf8(create.name()).unwrap_or_default();
+                self.record(format_args!("program created /{name}"));
+            }
+            Err(error) => {
+                let error = core::str::from_utf8(error).unwrap_or_default();
+                self.record(format_args!("program file create failed: {error}"));
+            }
         }
     }
 
@@ -418,10 +444,11 @@ impl Shell {
         }
     }
 
-    fn advance_jobs(&mut self, storage: &Storage) -> bool {
+    fn advance_jobs(&mut self, storage: &mut Storage) -> bool {
         let Some((id, outcome)) = self.jobs.step(storage) else {
             return false;
         };
+        self.commit_user_file(&outcome, storage);
         for line in outcome.output().lines() {
             self.record(format_args!("{line}"));
         }

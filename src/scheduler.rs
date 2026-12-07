@@ -131,8 +131,9 @@ impl Queue {
         } else {
             log(format_args!("jobs: task {id} exited {status}\n"));
         }
-        self.jobs[index]
-            .take()
-            .map(|finished| (id, finished.outcome))
+        self.jobs[index].take().map(|mut finished| {
+            finished.outcome.create = finished.files.take_create();
+            (id, finished.outcome)
+        })
     }
 }

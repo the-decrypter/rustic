@@ -7,6 +7,7 @@ import time
 
 
 CONTENT = b"Rustic saves text."
+NATIVE_CONTENT = b"native file from Rustic"
 VOLUME_NAME = "vm check"
 FINAL_NAME = "Renamed.txt"
 ARCHIVE = "archive"
@@ -170,6 +171,7 @@ def verify_creation(vm, output, persistent=True):
     if b"jobs: task 1 exited 41" not in second_run or b"jobs: task 2 exited 42" not in second_run:
         raise RuntimeError(f"Reused task slots did not start with clean memory: {second_run!r}")
     verify_task_controls(vm)
+    verify_native_create(vm)
     for command, markers in (("sample seek", ("created /seek.elf",)),
                              ("exec seek.elf", ("rustic.", "user exit code 43")),
                              ("bg seek.elf", ("background ELF queued", "rustic.", "task 1 exited 43"))):
@@ -242,6 +244,23 @@ def verify_timer(vm):
         raise RuntimeError(f"Kernel clock advanced only {after - before} ticks while waiting")
 
 
+def verify_native_create(vm):
+    vm.type_fast("sample create\n")
+    vm.serial.expect("created /create.elf")
+    vm.type_fast("bg create.elf\n")
+    vm.serial.expect("background ELF queued as task 1")
+    vm.serial.expect("user: file creation staged")
+    vm.type_fast("stop 1\n")
+    vm.serial.expect("stopped task 1")
+    vm.type_fast("bg create.elf\n")
+    vm.serial.expect("background ELF queued as task 1")
+    vm.serial.expect("program created /made.txt")
+    vm.serial.expect("task 1 exited 0")
+    vm.type_fast("exec create.elf\n")
+    vm.serial.expect("program file create failed: name already exists")
+    vm.serial.expect("user exit code 0")
+
+
 def verify_elf_launch(vm):
     for command, expected in (("exec welcome.txt", ("unsupported or invalid ELF executable",)),
                               ("sample", ("created /demo.elf",)),
@@ -311,6 +330,14 @@ def verify_reopen(vm, output):
     vm.key("ret")
     vm.serial.expect(f"files: opened file {FINAL_NAME} ({len(CONTENT)} bytes)")
     vm.screenshot(output / "editor-reopened.png")
+    vm.key("f4")
+    vm.key("backspace")
+    vm.key("backspace")
+    vm.serial.expect("files: opened folder home")
+    for _ in range(3):
+        vm.key("down")
+    vm.key("ret")
+    vm.serial.expect(f"files: opened file made.txt ({len(NATIVE_CONTENT)} bytes)")
 
 
 def verify_pointer(vm, width, height, output):
@@ -373,6 +400,9 @@ def verify_snapshot(path: Path):
     _, kind, binary = entries[0, b"demo.elf"]
     if kind != 2 or not binary.startswith(b"\x7fELF\x02\x01\x01") or unpack_program_count(binary) != 2:
         raise RuntimeError("The two-segment ELF executable was not persisted")
+    _, kind, contents = entries[0, b"made.txt"]
+    if kind != 2 or contents != NATIVE_CONTENT:
+        raise RuntimeError(f"The native program's file contents were not persisted: {contents!r}")
 
 
 def unpack_program_count(binary):

@@ -95,7 +95,7 @@ impl Entry {
     }
 }
 
-fn valid_name(name: &[u8]) -> bool {
+pub(crate) fn valid_name(name: &[u8]) -> bool {
     !name.is_empty()
         && name.len() <= NAME
         && name != b"."

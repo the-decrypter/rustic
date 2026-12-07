@@ -197,10 +197,10 @@ def main():
         with large.open("xb") as image:
             image.write(args.large_data.read_bytes())
         with running(args, output / "large-first", large) as vm:
-            columns = verify_large_edit(vm)
+            view = verify_large_edit(vm, output)
         with running(args, output / "large-reopen", large) as vm:
             verify_large_open(vm, LARGE_EDITED_BYTES)
-        verify_large_snapshot(large, columns)
+        verify_large_snapshot(large, view)
         print("Passed QEMU multi-sector file edit, executable and cold boot")
     if args.migrated_data:
         migrated = output / "migrated-data.raw"

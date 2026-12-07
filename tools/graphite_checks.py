@@ -14,7 +14,7 @@ NATIVE_CONTENT = b"native file from Rustic"
 UPDATED_CONTENT = b"updated by a native task"
 LARGE_PREFIX = b"a" * 100 + b"\nq\n"
 LARGE_CONTENT = LARGE_PREFIX + b"Rustic large file.\n" * 30
-LARGE_EDITED_BYTES = len(LARGE_CONTENT) + 2
+LARGE_EDITED_BYTES = len(LARGE_CONTENT) + 3
 VOLUME_NAME = "vm check"
 FINAL_NAME = "Renamed.txt"
 ARCHIVE = "archive"
@@ -508,7 +508,7 @@ def verify_large_open(vm, size):
     vm.serial.expect(f"files: opened file big.txt ({size} bytes)")
 
 
-def verify_large_edit(vm):
+def verify_large_edit(vm, output):
     verify_large_open(vm, len(LARGE_CONTENT))
     for key in ("right", "right", "right", "down", "down", "up"):
         vm.key(key)
@@ -516,6 +516,14 @@ def verify_large_edit(vm):
     for _ in range(3):
         vm.key("down")
     vm.key("y")
+    before_page = vm.screenshot(output / "editor-before-page.png")
+    vm.key("pgdn")
+    after_page = vm.screenshot(output / "editor-after-page.png")
+    if before_page == after_page:
+        raise RuntimeError("Page Down did not scroll the editor")
+    vm.key("pgup")
+    vm.key("pgdn")
+    vm.key("z")
     vm.key("ctrl", "s")
     vm.serial.expect(f"files: saved big.txt ({LARGE_EDITED_BYTES} bytes)")
     vm.key("f1")
@@ -526,16 +534,20 @@ def verify_large_edit(vm):
     width, height = vm.framebuffer_size
     scale = 2 if width >= 960 and height >= 600 else 1
     editor_width = min(width - 16, max(width * 46 // 100, 272 * scale))
-    return (editor_width - 16 * scale) // (6 * scale)
+    editor_height = min(height - 46 * scale - 2, max(height * 39 // 100, 112 * scale))
+    return (editor_width - 16 * scale) // (6 * scale), (editor_height - 56 * scale) // (10 * scale)
 
 
-def verify_large_snapshot(path: Path, columns):
+def verify_large_snapshot(path: Path, view):
     entries = snapshot_entries(path, large=True)
     projects, _, _ = entries[0, b"projects"]
     _, kind, contents = entries[projects, b"big.txt"]
+    columns, rows = view
     insert_x = columns + 3
     insert_y = len(LARGE_PREFIX) + 4
-    expected = LARGE_CONTENT[:insert_x] + b"x" + LARGE_CONTENT[insert_x:insert_y] + b"y" + LARGE_CONTENT[insert_y:]
+    insert_z = len(LARGE_PREFIX) + rows * len(b"Rustic large file.\n") + 5
+    expected = (LARGE_CONTENT[:insert_x] + b"x" + LARGE_CONTENT[insert_x:insert_y] + b"y"
+                + LARGE_CONTENT[insert_y:insert_z] + b"z" + LARGE_CONTENT[insert_z:])
     if kind != 2 or contents != expected:
         raise RuntimeError("A multi-sector edit was not persisted byte for byte")
     _, kind, binary = entries[projects, b"zhost.elf"]

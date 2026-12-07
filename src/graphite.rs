@@ -77,13 +77,30 @@ impl Desktop {
         }
     }
 
-    pub fn fit_files(&self, files: &mut Files) {
+    pub fn fit_apps(&self, files: &mut Files) {
         files.fit(self.file_rows(self.windows.window(App::Files).rect));
+        if self.rect(App::Editor).is_some() {
+            files.editor.fit_view(self.editor_view());
+        }
     }
 
-    pub fn editor_columns(&self) -> usize {
-        let width = self.windows.window(App::Editor).rect.w;
-        (width.saturating_sub(16 * self.s) / (6 * self.s)).max(1)
+    fn editor_body(&self) -> Rect {
+        let r = self.windows.window(App::Editor).rect;
+        let s = self.s;
+        Rect::new(
+            r.x + 8 * s,
+            r.y + 41 * s,
+            r.w.saturating_sub(16 * s),
+            r.h.saturating_sub(56 * s),
+        )
+    }
+
+    pub fn editor_view(&self) -> (usize, usize) {
+        let body = self.editor_body();
+        (
+            (body.w / (6 * self.s)).max(1),
+            (body.h / (10 * self.s)).max(1),
+        )
     }
 
     pub fn shortcut(&mut self, key: Key, files: &mut Files) -> bool {
@@ -255,7 +272,7 @@ impl Desktop {
             return Action::None;
         }
         if app == App::Editor && self.save_button(r).contains(x, y) {
-            files.editor_key(Key::Control(b's'), self.editor_columns());
+            files.editor_key(Key::Control(b's'), self.editor_view());
         }
         if app != App::Files {
             return Action::None;
@@ -649,13 +666,12 @@ impl Desktop {
             fb.text(r.right() - 13 * s, r.y + 21 * s, s, b"+", 214);
         }
         fb.rect(r.x + 4 * s, r.y + 36 * s, r.w - 8 * s, 1, 52);
-        let body = Rect::new(r.x + 8 * s, r.y + 41 * s, r.w - 16 * s, r.h - 56 * s);
+        let body = self.editor_body();
         let body_fb = fb.clipped(body);
-        let columns = self.editor_columns();
-        let rows = (body.h / (10 * s)).max(1);
+        let (columns, rows) = self.editor_view();
         let positions = editor.visual_positions(columns);
         let (caret_row, caret_col, _) = positions.clone().nth(editor.cursor).unwrap_or_default();
-        let first = (caret_row + 1).saturating_sub(rows);
+        let first = editor.first_row;
         for (row, col, byte) in positions {
             if row >= first + rows {
                 break;

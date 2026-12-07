@@ -106,7 +106,7 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
     machine::log(format_args!("graphite: ps/2 {input_mode}\n"));
     let mut shell = Shell::new(info, frames, timer_online, user_ready);
     if let Some(desktop) = &desktop {
-        desktop.fit_files(&mut files);
+        desktop.fit_apps(&mut files);
         desktop.render(desktop.full(), &files, &shell.history, shell.line());
     }
     machine::log(format_args!("rustic kernel: input ready\n> "));
@@ -125,7 +125,7 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
                         let action = match desktop.active() {
                             Some(App::Files) => files.key(key),
                             Some(App::Editor) => {
-                                files.editor_key(key, desktop.editor_columns());
+                                files.editor_key(key, desktop.editor_view());
                                 Action::None
                             }
                             Some(App::Terminal) => {
@@ -153,7 +153,7 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
                 } else {
                     desktop.action(action);
                 }
-                desktop.fit_files(&mut files);
+                desktop.fit_apps(&mut files);
                 desktop.render(damage, &files, &shell.history, shell.line());
             } else if let Event::Key(key) = event {
                 shell.handle(key, &mut files);
@@ -169,7 +169,7 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
         let Some(key) = key else {
             if shell.advance_jobs(&mut files) {
                 if let Some(desktop) = &mut desktop {
-                    desktop.fit_files(&mut files);
+                    desktop.fit_apps(&mut files);
                     desktop.render(desktop.full(), &files, &shell.history, shell.line());
                 }
             }
@@ -179,7 +179,7 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
         shell.handle(key, &mut files);
         if let Some(desktop) = &mut desktop {
             if matches!(key, Key::Enter) {
-                desktop.fit_files(&mut files);
+                desktop.fit_apps(&mut files);
                 desktop.render(desktop.full(), &files, &shell.history, shell.line());
             } else if let Some(rect) = desktop.rect(App::Terminal) {
                 desktop.render(rect, &files, &shell.history, shell.line());

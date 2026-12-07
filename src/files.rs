@@ -393,7 +393,7 @@ impl Files {
         }
     }
 
-    pub fn editor_key(&mut self, key: Key, columns: usize) {
+    pub fn editor_key(&mut self, key: Key, view: (usize, usize)) {
         if key == Key::Control(b's') {
             let Some(id) = self.editor.id else {
                 return;
@@ -415,7 +415,7 @@ impl Files {
                 Err(error) => error,
             };
         } else {
-            self.editor.edit(key, columns);
+            self.editor.edit(key, view);
         }
     }
 }
@@ -426,6 +426,7 @@ pub struct Editor {
     len: usize,
     limit: usize,
     pub cursor: usize,
+    pub first_row: usize,
     preferred_column: Option<(usize, usize)>,
     pub dirty: bool,
     pub message: &'static [u8],
@@ -439,6 +440,7 @@ impl Editor {
             len: 0,
             limit: FILE_BYTES,
             cursor: 0,
+            first_row: 0,
             preferred_column: None,
             dirty: false,
             message: b"",
@@ -480,17 +482,20 @@ impl Editor {
     }
 
     fn move_by_row(&mut self, columns: usize, step: isize) {
-        let Some((row, column, _)) = self.visual_positions(columns).nth(self.cursor) else {
+        let mut positions = self.visual_positions(columns);
+        let Some((row, column, _)) = positions.nth(self.cursor) else {
             return;
         };
+        let last = positions.last().map_or(row, |(last, _, _)| last);
+        let target = row.saturating_add_signed(step).min(last);
+        if target == row {
+            return;
+        }
         let goal = self
             .preferred_column
             .filter(|&(width, _)| width == columns)
             .map_or(column, |(_, column)| column);
         self.preferred_column = Some((columns, goal));
-        let Some(target) = row.checked_add_signed(step) else {
-            return;
-        };
         let next = self
             .visual_positions(columns)
             .enumerate()
@@ -502,9 +507,25 @@ impl Editor {
         }
     }
 
-    fn edit(&mut self, key: Key, columns: usize) {
-        if matches!(key, Key::Up | Key::Down) {
-            self.move_by_row(columns, if key == Key::Up { -1 } else { 1 });
+    pub fn fit_view(&mut self, (columns, rows): (usize, usize)) {
+        let mut positions = self.visual_positions(columns);
+        let caret = positions.nth(self.cursor).map_or(0, |(row, _, _)| row);
+        let last = positions.last().map_or(caret, |(row, _, _)| row);
+        let lower = (caret + 1).saturating_sub(rows);
+        let upper = caret.min((last + 1).saturating_sub(rows));
+        self.first_row = self.first_row.clamp(lower, upper);
+    }
+
+    fn edit(&mut self, key: Key, (columns, rows): (usize, usize)) {
+        let step = match key {
+            Key::Up => -1,
+            Key::Down => 1,
+            Key::PageUp => -(rows as isize),
+            Key::PageDown => rows as isize,
+            _ => 0,
+        };
+        if step != 0 {
+            self.move_by_row(columns, step);
             return;
         }
         self.preferred_column = None;

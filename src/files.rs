@@ -12,6 +12,7 @@ pub enum Action {
 #[derive(Clone, Copy)]
 pub enum Command {
     Open,
+    Find,
     NewFile,
     NewFolder,
     Rename,
@@ -38,6 +39,7 @@ impl Clipboard {
 #[derive(Clone, Copy)]
 enum PromptKind {
     New(Kind),
+    Find,
     Rename(Id),
     Remove(Id),
 }
@@ -180,6 +182,7 @@ impl Files {
             let label: &[u8] = match prompt.kind {
                 PromptKind::New(Kind::Folder) => b"new folder name",
                 PromptKind::New(_) => b"new file name",
+                PromptKind::Find => b"find in this folder",
                 PromptKind::Rename(_) => b"rename to",
                 PromptKind::Remove(_) => b"delete this item? y / n",
             };
@@ -195,6 +198,7 @@ impl Files {
         self.message = b"";
         let kind = match command {
             Command::Open => return selected.map_or(Action::None, |id| self.open(id)),
+            Command::Find => PromptKind::Find,
             Command::NewFile => PromptKind::New(Kind::File),
             Command::NewFolder => PromptKind::New(Kind::Folder),
             Command::Rename => match selected {
@@ -275,12 +279,16 @@ impl Files {
                 }
                 (PromptKind::Remove(id), Key::Character(b'y' | b'Y')) => return self.remove(id),
                 (PromptKind::Remove(_), _) => {}
+                (PromptKind::Find, Key::Enter) => {
+                    self.find_prefix(&prompt.name[..prompt.len]);
+                    return Action::None;
+                }
                 (_, Key::Enter) => {
                     let name = &prompt.name[..prompt.len];
                     let result = match prompt.kind {
                         PromptKind::New(kind) => self.storage.create(self.folder, name, kind),
                         PromptKind::Rename(id) => self.storage.rename(id, name).map(|_| id),
-                        PromptKind::Remove(_) => unreachable!(),
+                        PromptKind::Remove(_) | PromptKind::Find => unreachable!(),
                     };
                     match result {
                         Ok(id) => {
@@ -323,6 +331,7 @@ impl Files {
             }
             Key::Enter | Key::Right => return self.command(Command::Open),
             Key::Control(b'n') => return self.command(Command::NewFile),
+            Key::Control(b'f') => return self.command(Command::Find),
             Key::Control(b'c') => return self.command(Command::Copy),
             Key::Control(b'x') => return self.command(Command::Cut),
             Key::Control(b'v') => return self.command(Command::Paste),
@@ -332,6 +341,26 @@ impl Files {
             _ => {}
         }
         Action::None
+    }
+
+    fn find_prefix(&mut self, prefix: &[u8]) {
+        if prefix.is_empty() {
+            return;
+        }
+        let listing = self.listing();
+        let found = listing.ids[..listing.len].iter().position(|&id| {
+            self.storage
+                .entry(id)
+                .name()
+                .get(..prefix.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+        });
+        if let Some(index) = found {
+            self.selected = index;
+        } else {
+            self.message = b"no matching name";
+            log(format_args!("files: no matching name\n"));
+        }
     }
 
     fn remove(&mut self, id: Id) -> Action {

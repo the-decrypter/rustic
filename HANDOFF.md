@@ -1,6 +1,6 @@
 # Rustic Graphite handoff
 
-Graphite v0.33.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, interrupt-driven input, an ELF loader with read-only file access, and a bounded background user task queue.
+Graphite v0.34.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, interrupt-driven input, an ELF loader with read-only file access, and a bounded background user task queue.
 
 ## Implementation
 
@@ -87,6 +87,8 @@ The gate exercises legacy volumes in the main suites and attaches a separate ver
 Editor shares one wrapped-row layout between rendering and vertical navigation. Up and Down retain a preferred column across short rows and use the current width after a resize. Page Up and Page Down move by the number of visible rows. The viewport keeps its top row until the caret leaves the visible area or the window geometry changes. Each VM inserts text on a wrapped row, beyond a shorter row, and one page down. It also compares screenshots across a page jump and checks the exact reopened bytes.
 
 Files uses the current list height when paging and scrolls just enough to keep the selected row visible. Home and End select the first and last entries. Both VMs open the expected files after paging at the default and maximized sizes and restoring the window.
+
+Ctrl+F reuses the Files name prompt for a case-insensitive prefix search in the current folder. Enter selects the first match in the displayed sort order. Empty or unsuccessful searches leave the selection in place. Both VMs open known results after mixed-case queries and check selection after a miss.
 
 Both suites also boot a migrated copy, edit an existing document, run a migrated program, and verify the edit across a cold boot. The Windows gate checks that the original and reusable migrated seed images retain their hashes. A host check also covers dual-snapshot preservation, corruption fallback, and overwrite refusal.
 

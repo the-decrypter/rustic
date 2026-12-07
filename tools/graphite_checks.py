@@ -573,6 +573,19 @@ def verify_folder_paging(vm, height, scale):
     vm.key("f5")
     vm.serial.expect("graphite: restored Files")
     open_item(min(17, full_rows))
+    vm.key("ctrl", "f")
+    vm.type_text("ItEm1")
+    vm.key("ret")
+    open_item(10)
+    vm.key("ctrl", "f")
+    vm.type_text("ITEM15")
+    vm.key("ret")
+    open_item(15)
+    vm.key("ctrl", "f")
+    vm.type_text("missing")
+    vm.key("ret")
+    vm.serial.expect("files: no matching name")
+    open_item(15)
 
 
 def verify_large_snapshot(path: Path, view):

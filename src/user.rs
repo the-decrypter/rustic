@@ -343,6 +343,21 @@ global_asm!(
     "21:", "mov eax, 1", "int 0x80", "ud2",
     "22:", ".ascii \"no launch text\"",
     "rustic_words_program_end:",
+    ".globl rustic_stat_program", ".globl rustic_stat_program_end",
+    "rustic_stat_program:",
+    "mov eax, 11", "xor ecx, ecx", "mov edx, 11", "xor r8d, r8d", "int 0x80",
+    "cmp rax, -1", "jne 23f",
+    "movabs rcx, {file_name}", "mov eax, 11", "int 0x80",
+    "cmp rax, 2", "jne 23f",
+    "mov eax, 11", "mov r8d, 1", "int 0x80",
+    "test rax, rax", "js 23f", "mov r12, rax",
+    "mov eax, 3", "int 0x80", "test rax, rax", "js 23f",
+    "mov rcx, rax", "xor edx, edx", "mov r8d, 2", "mov eax, 7", "int 0x80",
+    "cmp rax, r12", "jne 23f",
+    "mov ecx, 46", "jmp 24f",
+    "23:", "mov ecx, 2",
+    "24:", "mov eax, 1", "int 0x80", "ud2",
+    "rustic_stat_program_end:",
     ".globl rustic_job_start", ".globl rustic_job_end",
     "rustic_job_start:",
     "mov r12, rcx", "lea r13, [rcx + 40]", "movabs rbx, {file_name}",
@@ -384,6 +399,8 @@ unsafe extern "C" {
     static rustic_create_program_end: u8;
     static rustic_words_program: u8;
     static rustic_words_program_end: u8;
+    static rustic_stat_program: u8;
+    static rustic_stat_program_end: u8;
     static rustic_job_start: u8;
     static rustic_job_end: u8;
 }
@@ -415,6 +432,12 @@ pub fn create_image() -> &'static [u8] {
 pub fn words_image() -> &'static [u8] {
     let entry = addr_of!(rustic_words_program);
     let size = addr_of!(rustic_words_program_end) as usize - entry as usize;
+    unsafe { core::slice::from_raw_parts(entry, size) }
+}
+
+pub fn stat_image() -> &'static [u8] {
+    let entry = addr_of!(rustic_stat_program);
+    let size = addr_of!(rustic_stat_program_end) as usize - entry as usize;
     unsafe { core::slice::from_raw_parts(entry, size) }
 }
 
@@ -619,6 +642,7 @@ extern "efiapi" fn syscall(first: usize, second: usize, third: usize, number: us
         8 => user_files::stage_write(first, second, third, false),
         9 => user_files::stage_write(first, second, third, true),
         10 => user_files::launch_text(first, second),
+        11 => user_files::stat(first, second, third),
         _ => usize::MAX,
     }
 }

@@ -2,7 +2,7 @@ use core::marker::PhantomData;
 use core::ptr::{addr_of, addr_of_mut, null};
 
 use crate::paging;
-use crate::storage::{FILE_BYTES, FileRevision, Storage, valid_name};
+use crate::storage::{FILE_BYTES, FileRevision, Kind, Storage, valid_name};
 
 const FIRST_FD: usize = 3;
 const HANDLE_COUNT: usize = 4;
@@ -106,18 +106,22 @@ impl Drop for Scope<'_> {
     }
 }
 
-pub fn open(path_address: usize, path_len: usize) -> usize {
-    let mut path = [0; PATH_BYTES];
-    if path_len == 0
-        || path_len > PATH_BYTES
-        || !paging::copy_user_bytes(path_address, &mut path[..path_len])
-    {
-        return usize::MAX;
+fn read_path(address: usize, len: usize, path: &mut [u8; PATH_BYTES]) -> Option<&[u8]> {
+    if len == 0 || len > path.len() || !paging::copy_user_bytes(address, &mut path[..len]) {
+        return None;
     }
+    Some(&path[..len])
+}
+
+pub fn open(path_address: usize, path_len: usize) -> usize {
+    let mut buffer = [0; PATH_BYTES];
+    let Some(path) = read_path(path_address, path_len, &mut buffer) else {
+        return usize::MAX;
+    };
     let Some(volume) = (unsafe { addr_of!(VOLUME).read().as_ref() }) else {
         return usize::MAX;
     };
-    let Some(bytes) = volume.file_at(&path[..path_len]) else {
+    let Some(bytes) = volume.file_at(path) else {
         return usize::MAX;
     };
     let handles = unsafe { &mut (*HANDLES).handles };
@@ -130,6 +134,23 @@ pub fn open(path_address: usize, path_len: usize) -> usize {
     handle.cursor = 0;
     handle.open = true;
     FIRST_FD + index
+}
+
+pub fn stat(address: usize, len: usize, field: usize) -> usize {
+    let mut buffer = [0; PATH_BYTES];
+    let Some(path) = read_path(address, len, &mut buffer) else {
+        return usize::MAX;
+    };
+    let volume = unsafe { &*VOLUME };
+    let Some((kind, _, size)) = volume.stat(path) else {
+        return usize::MAX;
+    };
+    match (kind, field) {
+        (Kind::Folder, 0) => 1,
+        (Kind::File, 0) => 2,
+        (_, 1) => size,
+        _ => usize::MAX,
+    }
 }
 
 fn slot(descriptor: usize) -> Option<*mut Handle> {

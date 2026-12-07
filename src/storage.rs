@@ -354,6 +354,18 @@ impl Storage {
         (entry.kind == Kind::File).then_some(entry)
     }
 
+    /// Report the byte length of a file or the immediate item count of a directory.
+    pub fn stat(&self, path: &[u8]) -> Option<(Kind, &[u8], usize)> {
+        let id = self.resolve(path)?;
+        let entry = self.entry(id);
+        let size = match entry.kind {
+            Kind::File => entry.data_len,
+            Kind::Folder => self.children(id).count(),
+            Kind::Empty => return None,
+        };
+        Some((entry.kind, entry.name(), size))
+    }
+
     pub fn file_revision(&self, path: &[u8]) -> Option<FileRevision> {
         let id = self.resolve(path)?;
         (self.entry(id).kind == Kind::File).then(|| FileRevision {

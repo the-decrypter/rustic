@@ -215,6 +215,15 @@ def verify_creation(vm, output, persistent=True, external_program=False):
         for marker in markers:
             vm.serial.expect(marker)
     verify_launch_text(vm)
+    for command, expected in (
+        ("stat projects/made.txt", "file made.txt (24 bytes)"),
+        ("stat missing", "path not found"),
+        ("stat projects", f"folder projects ({4 if external_program else 3} items)"),
+        ("sample stat", "created /verify.elf"),
+        ("exec verify.elf", "user exit code 46"),
+    ):
+        vm.type_fast(command + "\n")
+        vm.serial.expect(expected)
     vm.type_text("run")
     vm.key("ret")
     vm.serial.expect("hello from user mode")

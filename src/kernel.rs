@@ -9,8 +9,7 @@ use crate::irq_input;
 use crate::machine::{self, Event, Input, Key};
 use crate::memory::FramePool;
 use crate::paging;
-use crate::storage::Storage;
-use crate::storage::{Entry, FILE_BYTES, ROOT};
+use crate::storage::{Entry, FILE_BYTES, Kind, ROOT, Storage};
 use crate::user;
 use crate::windows::App;
 
@@ -252,7 +251,7 @@ impl Shell {
                     "" => {}
                     "help" => {
                         self.record(format_args!("help about memory uptime input clear"));
-                        self.record(format_args!("disk [sector]"));
+                        self.record(format_args!("disk [sector]  stat <path>"));
                         self.record(format_args!("run guard limit sample exec bg jobs"));
                         self.record(format_args!("tasks  stop <slot>"));
                         self.record(format_args!("f1 terminal  f2 files"));
@@ -286,6 +285,10 @@ impl Shell {
                     command if command.starts_with("disk ") => {
                         self.report_disk(&files.storage, command[5..].trim())
                     }
+                    "stat" => self.record(format_args!("stat <path>")),
+                    command if command.starts_with("stat ") => {
+                        self.report_stat(&files.storage, command[5..].trim())
+                    }
                     "run" | "guard" | "limit" => self.run_user(input.trim(), files),
                     "sample" => {
                         self.write_sample(files, "demo.elf", user::disk_image(), b"welcome.txt")
@@ -314,6 +317,9 @@ impl Shell {
                     "jobs" => self.queue_jobs(),
                     "sample args" => {
                         self.write_sample(files, "words.elf", user::words_image(), b"")
+                    }
+                    "sample stat" => {
+                        self.write_sample(files, "verify.elf", user::stat_image(), b"welcome.txt")
                     }
                     "tasks" => self.list_tasks(),
                     "stop" => self.record(format_args!("stop <slot>")),
@@ -370,6 +376,20 @@ impl Shell {
         } else {
             self.record(format_args!("sector {lba} read failed"));
         }
+    }
+
+    fn report_stat(&mut self, storage: &Storage, path: &str) {
+        let Some((kind, name, size)) = storage.stat(path.as_bytes()) else {
+            self.record(format_args!("path not found"));
+            return;
+        };
+        let name = core::str::from_utf8(name).unwrap_or_default();
+        let (kind_name, unit) = if kind == Kind::Folder {
+            ("folder", "items")
+        } else {
+            ("file", "bytes")
+        };
+        self.record(format_args!("{kind_name} {name} ({size} {unit})"));
     }
 
     fn write_sample(&mut self, files: &mut Files, name: &str, code: &[u8], data: &[u8]) {

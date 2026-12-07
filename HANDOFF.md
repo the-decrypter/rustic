@@ -1,6 +1,6 @@
 # Rustic Graphite handoff
 
-Graphite v0.36.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, interrupt-driven input, an ELF loader with read-only file access, and a bounded background user task queue.
+Graphite v0.37.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, interrupt-driven input, an ELF loader with read-only file access, and a bounded background user task queue.
 
 ## Implementation
 
@@ -43,6 +43,8 @@ Call 8 stages the creation of one file. Put a pointer to the destination path by
 Call 9 accepts the same arguments and stages replacement of an existing file. Each process can stage one write across calls 8 and 9. The kernel records a file revision when the task stages the replacement. The commit requires the same path, entry slot, and revision. Unsaved changes in Editor also prevent the write. An open clean editor reloads after a successful update. Revision tracking is in memory and leaves the on-disk format unchanged.
 
 Call 10 reads the current process's launch text. Put a writable destination address in `rcx` and the capacity in `rdx`. Capacity zero queries the byte count. A successful copy returns the count without a terminator. An invalid or undersized destination returns `-1`. Terminal passes the text after the first colon in an `exec` or `bg` command, with surrounding spaces trimmed. Files supplies empty text, and each launch gets a fresh copy.
+
+Call 11 reads file or directory metadata by path. Put the path address in `rcx`, byte count in `rdx`, and field in `r8`. Field 0 returns 1 for a folder or 2 for a file. Field 1 returns a folder's immediate entry count or a file's byte length. Invalid paths, fields, or pointers return `-1`. The Terminal `stat` command uses the same lookup. Both Windows VM suites check the command and run a native sample comparing the reported length with the end of an open file.
 
 The VDI or raw data image is dedicated to Rustic. The IDE driver checks sector zero for the Rustic marker before issuing writes. The volume alternates between two checksummed snapshots and flushes data before publishing the new snapshot header. If the newest snapshot has damaged data, the prior valid one is used. If both fail validation, the disk is left intact and Files uses session storage. The snapshot format is specific to this development build.
 

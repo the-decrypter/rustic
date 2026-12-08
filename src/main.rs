@@ -3,6 +3,7 @@
 
 mod boot;
 mod browser;
+mod calculator;
 mod disk;
 mod elf;
 mod files;
@@ -13,6 +14,7 @@ mod kernel;
 mod machine;
 mod memory;
 mod paging;
+mod saba_text;
 mod scheduler;
 mod storage;
 mod user;

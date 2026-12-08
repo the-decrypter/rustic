@@ -389,6 +389,22 @@ impl Storage {
         self.write(expected.id, data)
     }
 
+    pub fn path_for(&self, mut id: Id, out: &mut [u8]) -> Option<usize> {
+        let mut first = out.len();
+        for _ in 0..self.entries.len() {
+            if id == ROOT {
+                let len = out.len() - first;
+                out.copy_within(first.., 0);
+                return Some(len);
+            }
+            let entry = self.entry(id);
+            first = first.checked_sub(entry.name().len() + 1)?;
+            out[first] = b'/';
+            out[first + 1..first + 1 + entry.name().len()].copy_from_slice(entry.name());
+            id = entry.parent;
+        }
+        None
+    }
     fn resolve(&self, path: &[u8]) -> Option<Id> {
         let mut id = ROOT;
         for name in path

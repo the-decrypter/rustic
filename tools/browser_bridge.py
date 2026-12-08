@@ -1,6 +1,7 @@
 """Fetch public web pages for Graphite's text browser through its private VM serial pipe."""
 import argparse
 from html.parser import HTMLParser
+from html import escape
 import http.client
 import ipaddress
 import socket
@@ -22,8 +23,12 @@ class Reader(HTMLParser):
         self.blocks = []
         self.links = []
         self.hidden = 0
+        self.title = []
+        self.in_title = False
 
     def handle_starttag(self, tag, attrs):
+        if tag == "title":
+            self.in_title = True
         if tag in ("style", "script", "head", "template"):
             self.hidden += 1
         if self.hidden:
@@ -37,17 +42,23 @@ class Reader(HTMLParser):
                 if urlsplit(target).scheme in ("http", "https"):
                     if target not in self.links:
                         self.links.append(target)
-                    self.blocks.append(f" [{self.links.index(target)+1}] ")
+                    self.blocks.append(f'<a href="{escape(target, quote=True)}">[{self.links.index(target)+1}] ')
 
     def handle_endtag(self, tag):
+        if tag == "title":
+            self.in_title=False
+        if tag == "a" and not self.hidden:
+            self.blocks.append("</a>")
         if tag in ("style", "script", "head", "template"):
             self.hidden = max(0, self.hidden - 1)
         elif not self.hidden and tag in ("p", "li", "div", "h1", "h2", "h3"):
             self.blocks.append("\n")
 
     def handle_data(self, data):
+        if self.in_title:
+            self.title.append(data)
         if not self.hidden:
-            self.blocks.append(data.replace("\n", " "))
+            self.blocks.append(escape(data.replace("\n", " "), quote=False))
 
 
 def fetch(url):
@@ -92,13 +103,13 @@ def fetch(url):
             reader = Reader(url)
             decoded = raw.decode(fields.get_content_charset() or "utf-8", errors="replace")
             if fields.get_content_type() == "text/plain":
-                reader.blocks.append(decoded)
+                reader.blocks.append(escape(decoded, quote=False))
             else:
                 reader.feed(decoded)
             paragraphs = [" ".join(line.split()) for line in "".join(reader.blocks).splitlines() if line.strip()]
-            # Send only text and paragraph boundaries. Guest rendering stays native.
-            safe = [line.replace("<", "(").replace(">", ")") for line in [url, *paragraphs]]
-            page = "</p>".join(safe).encode("ascii", "replace")
+            heading = escape(" ".join("".join(reader.title).split()) or parsed.hostname, quote=False)
+            content = "<h1>" + heading + "</h1>" + "</p>".join(paragraphs)
+            page = b"\x1e" + url.encode("ascii", "replace") + b"\n" + content.encode("ascii", "replace")
             if len(page) > PAGE_BYTES:
                 page = page[:PAGE_BYTES] + b"</p>[Page shortened]"
             return url, page, reader.links

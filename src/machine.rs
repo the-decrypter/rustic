@@ -286,6 +286,7 @@ pub fn halt() -> ! {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Character(u8),
+    Tab,
     Control(u8),
     Enter,
     Backspace,
@@ -450,6 +451,7 @@ impl Input {
         Some(match code {
             0x01 => Key::Escape,
             0x0e => Key::Backspace,
+            0x0f => Key::Tab,
             0x1c => Key::Enter,
             0x3b => Key::ShowTerminal,
             0x3c => Key::ShowFiles,

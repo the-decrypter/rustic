@@ -15,6 +15,8 @@ KEYS = {char: (code,) for row, first in (("qwertyuiop", 0x10), ("asdfghjkl", 0x1
         for code, char in enumerate(row, first)}
 KEYS.update({f"f{i}": (0x3a + i,) for i in range(1, 8)})
 KEYS.update({char: (code,) for code, char in enumerate("1234567890", 0x02)})
+KEYS["tab"] = (0x0f,)
+KEYS["equal"] = (0x0d,)
 KEYS[";"] = (0x27,)
 KEYS["/"] = (0x35,)
 KEYS["right"] = (0xe0, 0x4d)

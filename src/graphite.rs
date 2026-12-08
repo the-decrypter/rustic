@@ -50,6 +50,9 @@ pub struct Desktop {
     pointer: bool,
     drag: Option<Drag>,
     pub browser: crate::browser::Browser,
+    pub calculator: crate::calculator::Calculator,
+    launcher: bool,
+    launcher_selected: usize,
 }
 
 impl Desktop {
@@ -69,6 +72,9 @@ impl Desktop {
             pointer,
             drag: None,
             browser: crate::browser::Browser::new(),
+            calculator: crate::calculator::Calculator::new(),
+            launcher: false,
+            launcher_selected: 0,
         }
     }
 
@@ -101,7 +107,13 @@ impl Desktop {
         match action {
             Action::Browse(id) => {
                 let entry = files.storage.entry(id);
-                self.browser.local(entry.name(), entry.data());
+                let mut path = [0; 192];
+                let name = files
+                    .storage
+                    .path_for(id, &mut path)
+                    .map(|n| &path[..n])
+                    .unwrap_or(entry.name());
+                self.browser.local(name, entry.data());
                 self.show(App::Browser);
             }
             Action::ShowText => self.windows.show(App::Editor),
@@ -143,7 +155,35 @@ impl Desktop {
     }
 
     pub fn shortcut(&mut self, key: Key, files: &mut Files) -> bool {
+        if self.launcher {
+            match key {
+                Key::Up => self.launcher_selected = self.launcher_selected.saturating_sub(1),
+                Key::Down => {
+                    self.launcher_selected = (self.launcher_selected + 1).min(App::ALL.len() - 1)
+                }
+                Key::Home => self.launcher_selected = 0,
+                Key::End => self.launcher_selected = App::ALL.len() - 1,
+                Key::Enter => {
+                    self.launcher = false;
+                    let app = App::ALL[self.launcher_selected];
+                    if app == App::Editor {
+                        let action = files.launch_editor();
+                        self.action(action, files);
+                    } else {
+                        self.show(app);
+                    }
+                }
+                Key::Escape | Key::Control(b' ') => self.launcher = false,
+                _ => {}
+            }
+            return true;
+        }
         match key {
+            Key::Control(b'k') => self.show(App::Calculator),
+            Key::Control(b' ') => {
+                self.launcher = !self.launcher;
+            }
+
             Key::Control(b'b') => self.show(App::Browser),
             Key::ShowTerminal => self.show(App::Terminal),
             Key::ShowFiles => self.show(App::Files),
@@ -222,6 +262,20 @@ impl Desktop {
             .saturating_add_signed(motion.y as isize)
             .min(self.fb.height - 1);
         let cursor_damage = old_cursor.union(self.cursor());
+        if self.launcher && !motion.left && !self.pressed {
+            for app in App::ALL {
+                if self.launch_row(app).contains(self.x, self.y)
+                    && self.launcher_selected != app as usize
+                {
+                    let old = self.launch_row(App::ALL[self.launcher_selected]);
+                    self.launcher_selected = app as usize;
+                    return (
+                        cursor_damage.union(old).union(self.launch_row(app)),
+                        Action::None,
+                    );
+                }
+            }
+        }
         if !motion.left && self.pressed {
             self.pressed = false;
             if let Some(drag) = self.drag.take() {
@@ -259,6 +313,23 @@ impl Desktop {
 
     fn click(&mut self, files: &mut Files) -> Action {
         let (x, y, s) = (self.x, self.y, self.s);
+        if x < 51 * s && y < 16 * s {
+            self.launcher = !self.launcher;
+            return Action::None;
+        }
+        if self.launcher {
+            self.launcher = false;
+            for app in App::ALL {
+                if self.launch_row(app).contains(x, y) {
+                    if app == App::Editor {
+                        return files.launch_editor();
+                    }
+                    self.show(app);
+                    return Action::None;
+                }
+            }
+            return Action::None;
+        }
         for app in App::ALL {
             if self.dock_button(app).contains(x, y) {
                 if self.active() == Some(app) {
@@ -314,6 +385,9 @@ impl Desktop {
         }
         if app == App::Editor && self.save_button(r).contains(x, y) {
             files.editor_key(Key::Control(b's'), self.editor_view());
+        }
+        if app == App::Calculator {
+            self.calculator.click(r, s, x, y);
         }
         if app == App::Browser {
             self.browser.click(r, x, y, s, &files.storage);
@@ -373,7 +447,7 @@ impl Desktop {
         }
         fb.rect(0, 0, fb.width, 15 * s, 17);
         fb.rect(0, 15 * s, fb.width, 1, 65);
-        fb.text(7 * s, 4 * s, s, b"rustic.", 240);
+        fb.text(7 * s, 4 * s, s, b"apps +", 240);
         fb.rect(52 * s, 3 * s, 1, 9 * s, 78);
         fb.text(
             59 * s,
@@ -402,11 +476,15 @@ impl Desktop {
             match app {
                 App::Files => self.files(&inner, window.rect, files),
                 App::Terminal => self.terminal(&inner, window.rect, history, line),
+                App::Calculator => self.calculator.draw(&inner, window.rect, self.s),
                 App::Browser => self.browser.draw(&inner, window.rect, self.s),
                 App::Editor => self.editor(&inner, window.rect, files),
             }
         }
         self.dock(&fb);
+        if self.launcher {
+            self.draw_launcher(&fb);
+        }
         if self.pointer {
             self.draw_cursor(&fb);
         }
@@ -448,11 +526,36 @@ impl Desktop {
         let s = self.s;
         let width = 57 * s;
         Rect::new(
-            self.fb.width.saturating_sub(width * 4) / 2 + app as usize * width,
+            self.fb.width.saturating_sub(width * App::ALL.len()) / 2 + app as usize * width,
             self.fb.height.saturating_sub(29 * s),
             width - 2 * s,
             21 * s,
         )
+    }
+    fn launch_row(&self, app: App) -> Rect {
+        let s = self.s;
+        Rect::new(7 * s, (22 + app as usize * 24) * s, 160 * s, 23 * s)
+    }
+    fn draw_launcher(&self, fb: &Framebuffer) {
+        let s = self.s;
+        let box_rect = Rect::new(3 * s, 17 * s, 168 * s, 128 * s);
+        fill(fb, box_rect, 33);
+        frame(fb, box_rect, 92);
+        for app in App::ALL {
+            let r = self.launch_row(app);
+            let (name, detail): (&[u8], &[u8]) = match app {
+                App::Files => (b"Files", b"Browse your data disk"),
+                App::Terminal => (b"Terminal", b"Run commands and programs"),
+                App::Editor => (b"Editor", b"Write and save notes"),
+                App::Browser => (b"Browser", b"Read local and web pages"),
+                App::Calculator => (b"Calculator", b"Work with numbers"),
+            };
+            if self.launcher_selected == app as usize {
+                fill(fb, r, 52);
+            }
+            fb.text(r.x + 4 * s, r.y + 2 * s, s, name, 236);
+            fb.text(r.x + 4 * s, r.y + 12 * s, s, detail, 158);
+        }
     }
     fn dock(&self, fb: &Framebuffer) {
         let s = self.s;
@@ -465,6 +568,7 @@ impl Desktop {
                 App::Terminal => b"Terminal",
                 App::Editor => b"Editor",
                 App::Browser => b"Browser",
+                App::Calculator => b"Calc",
             };
             fb.text(r.x + 4 * s, r.y + 7 * s, s, label, 226);
             if self.windows.window(app).state != State::Closed {

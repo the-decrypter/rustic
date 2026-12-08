@@ -135,6 +135,10 @@ extern "efiapi" fn run(info: *const BootInfo) -> ! {
                                 files.editor_key(key, desktop.editor_view());
                                 Action::None
                             }
+                            Some(App::Calculator) => {
+                                desktop.calculator.key(key);
+                                Action::None
+                            }
                             Some(App::Browser) => {
                                 desktop.browser.key(key, &files.storage);
                                 Action::None

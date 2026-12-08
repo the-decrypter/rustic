@@ -1,11 +1,11 @@
-//! Text extraction adapts show() from browserengineering/book, src/lab1.py.
-//! The upstream MIT notice is in licenses/browser-engineering.txt.
+//! Native fixed-width browser backed by the SaBA reader in saba_text.rs.
 use crate::framebuffer::{Framebuffer, Rect};
 use crate::machine::{self, Key};
 use crate::storage::Storage;
 
 const PORT: u16 = 0x2f8;
-const HOME: &[u8] = b"<h1>Welcome to Graphite Browser</h1><p>Read public websites and local HTML files.</p><p>Choose Web demo for a live HTTPS page. Click the address field to enter another site or a local file path.</p><p>Follow a numbered link by entering its number in the address field. Use Back to return to the previous site.</p>";
+const HOME: &[u8] = br#"<h1>Graphite Library</h1><p>Open a page to start reading.</p><p><a href="rustic:guide">Getting started with Rustic</a></p><p><a href="https://example.org">Example Domain (live web)</a></p><p><a href="https://www.iana.org/domains/reserved">Internet domain names</a></p><p><a href="welcome.txt">Welcome note on this disk</a></p>"#;
+const GUIDE:&[u8]=br#"<h1>Getting started</h1><p>Click Apps at the top left or choose an app on the shelf.</p><p>Files opens folders and documents. Use Ctrl+F to find a name. Editor saves with Ctrl+S and undoes edits with Ctrl+Z.</p><p>Browser opens underlined links. Ctrl+L opens an address. Use the arrow keys to scroll.</p><p>Calculator works with the mouse or keyboard. Press Enter for the result and C to clear.</p><p><a href="rustic:home">Return to the library</a></p>"#;
 const CAP: usize = 8192;
 
 pub struct Browser {
@@ -19,6 +19,13 @@ pub struct Browser {
     text: [u8; CAP],
     used: usize,
     scroll: usize,
+    links: [crate::saba_text::Link; crate::saba_text::MAX_LINKS],
+    link_count: usize,
+    selected: Option<usize>,
+    reveal: bool,
+    previous: [[u8; 192]; 8],
+    previous_len: [usize; 8],
+    previous_count: usize,
 }
 impl Browser {
     pub fn new() -> Self {
@@ -33,6 +40,13 @@ impl Browser {
             text: [0; CAP],
             used: 0,
             scroll: 0,
+            links: [crate::saba_text::Link::EMPTY; crate::saba_text::MAX_LINKS],
+            link_count: 0,
+            selected: None,
+            reveal: false,
+            previous: [[0; 192]; 8],
+            previous_len: [0; 8],
+            previous_count: 0,
         };
         b.home();
         b
@@ -42,21 +56,80 @@ impl Browser {
         self.address[..self.len].copy_from_slice(&s[..self.len]);
     }
     pub fn local(&mut self, name: &[u8], data: &[u8]) {
+        self.remember();
         self.address(name);
         self.page(data);
     }
     fn page(&mut self, data: &[u8]) {
         self.waiting = false;
+        self.selected = None;
+        self.reveal = false;
         self.editing = false;
         self.scroll = 0;
-        self.used = render_text(data, &mut self.text);
+        (self.used, self.link_count) =
+            crate::saba_text::layout(data, &mut self.text, &mut self.links);
     }
     fn home(&mut self) {
         self.address(b"rustic:home");
         self.page(HOME);
     }
+    fn follow(&mut self, index: usize, storage: &Storage) {
+        if index >= self.link_count {
+            return;
+        }
+        let link = self.links[index];
+        let href = &link.url[..link.len];
+        let mut address = [0; 192];
+        let mut used = 0;
+        // Host pages provide absolute web links. For disk pages, resolve a sibling in the same folder.
+        if !href.starts_with(b"/")
+            && !href.contains(&b':')
+            && self.address[..self.len].starts_with(b"/")
+            && let Some(i) = self.address[..self.len].iter().rposition(|&c| c == b'/')
+        {
+            used = i + 1;
+            address[..used].copy_from_slice(&self.address[..used]);
+        }
+        if used + href.len() > address.len() {
+            self.page(b"Address too long.");
+            return;
+        }
+        address[used..used + href.len()].copy_from_slice(href);
+        used += href.len();
+        self.remember();
+        self.address(&address[..used]);
+        self.load(storage);
+    }
+    fn remember(&mut self) {
+        if self.len == 0 || self.editing {
+            return;
+        }
+        if self.previous_count > 0
+            && self.previous[self.previous_count - 1][..self.previous_len[self.previous_count - 1]]
+                == self.address[..self.len]
+        {
+            return;
+        }
+        if self.previous_count == 8 {
+            self.previous.rotate_left(1);
+            self.previous_len.rotate_left(1);
+            self.previous_count -= 1;
+        }
+        self.previous[self.previous_count] = self.address;
+        self.previous_len[self.previous_count] = self.len;
+        self.previous_count += 1;
+    }
+    fn back(&mut self, storage: &Storage) {
+        if self.previous_count > 0 {
+            self.previous_count -= 1;
+            self.address = self.previous[self.previous_count];
+            self.len = self.previous_len[self.previous_count];
+            self.load(storage);
+        }
+    }
     fn edit(&mut self) {
         if !self.waiting {
+            self.remember();
             self.len = 0;
             self.editing = true;
         }
@@ -72,6 +145,10 @@ impl Browser {
             self.len += 1;
         }
         let address = &self.address[..self.len];
+        if address == b"rustic:guide" {
+            self.page(GUIDE);
+            return;
+        }
         if address == b"rustic:home" || address.is_empty() {
             self.home();
             return;
@@ -123,7 +200,17 @@ impl Browser {
             let byte = machine::input(PORT);
             self.last_byte = machine::ticks();
             if byte == 0 || self.received == CAP {
-                self.used = render_text(&self.raw[..self.received], &mut self.text);
+                let mut source = &self.raw[..self.received];
+                if source.first() == Some(&30)
+                    && let Some(end) = source.iter().position(|&c| c == b'\n')
+                {
+                    let url = &source[1..end];
+                    self.len = url.len().min(self.address.len());
+                    self.address[..self.len].copy_from_slice(&url[..self.len]);
+                    source = &source[end + 1..];
+                }
+                (self.used, self.link_count) =
+                    crate::saba_text::layout(source, &mut self.text, &mut self.links);
                 self.waiting = false;
                 machine::log(format_args!("browser: received {} bytes\n", self.received));
                 return true;
@@ -153,9 +240,21 @@ impl Browser {
             }
             return;
         }
+        if self.waiting {
+            return;
+        }
         match key {
+            Key::Tab if self.link_count > 0 => {
+                self.selected = Some(self.selected.map_or(0, |i| (i + 1) % self.link_count));
+                self.reveal = true;
+            }
+            Key::Enter if self.selected.is_some() => self.follow(self.selected.unwrap(), storage),
             Key::Control(b'l') => self.edit(),
-            Key::Home => self.home(),
+            Key::Home => {
+                self.remember();
+                self.home();
+            }
+            Key::Backspace => self.back(storage),
             Key::Up => self.scroll = self.scroll.saturating_sub(1),
             Key::Down => self.scroll += 1,
             Key::PageDown => self.scroll += 6,
@@ -164,17 +263,21 @@ impl Browser {
         }
     }
     pub fn click(&mut self, r: Rect, x: usize, y: usize, s: usize, storage: &Storage) {
+        if self.waiting {
+            return;
+        }
         let dy = (y - r.y) / s;
         let dx = (x - r.x) / s;
         if (19..34).contains(&dy) {
             if dx < 41 {
+                self.remember();
                 self.home();
             } else if dx < 112 {
-                self.address(b"https://example.org");
+                self.remember();
+                self.address(b"rustic:guide");
                 self.load(storage);
             } else if dx < 155 {
-                self.address(b"@back");
-                self.load(storage);
+                self.back(storage);
             } else if dx < 189 {
                 self.key(Key::PageUp, storage);
             } else {
@@ -186,11 +289,43 @@ impl Browser {
             } else {
                 self.edit();
             }
+        } else if dy >= 59 && x >= r.x + 7 * s {
+            let cols = (r.w.saturating_sub(18 * s) / (6 * s)).max(1);
+            let row = (dy - 59) / 10 + self.scroll;
+            let line = lines(&self.text[..self.used], cols).nth(row);
+            if let Some(line) = line {
+                let col = (x - r.x - 7 * s) / (6 * s);
+                if col < line.len() {
+                    let offset = line.as_ptr().addr() - self.text.as_ptr().addr() + col;
+                    if let Some(index) = self.links[..self.link_count]
+                        .iter()
+                        .position(|l| l.start <= offset && offset < l.end)
+                    {
+                        self.follow(index, storage);
+                    }
+                }
+            }
         }
     }
     pub fn fit(&mut self, r: Rect, s: usize) {
         let cols = (r.w.saturating_sub(18 * s) / (6 * s)).max(1);
         let rows = (r.h.saturating_sub(66 * s) / (10 * s)).max(1);
+        if self.reveal
+            && let Some(index) = self.selected
+        {
+            let offset = self.links[index].start;
+            if let Some(row) = lines(&self.text[..self.used], cols).position(|line| {
+                let start = line.as_ptr().addr() - self.text.as_ptr().addr();
+                start + line.len() > offset
+            }) {
+                if row < self.scroll {
+                    self.scroll = row;
+                } else if row >= self.scroll + rows {
+                    self.scroll = row + 1 - rows;
+                }
+            }
+            self.reveal = false;
+        }
         self.scroll = self.scroll.min(
             lines(&self.text[..self.used], cols)
                 .count()
@@ -203,7 +338,7 @@ impl Browser {
             x,
             r.y + 23 * s,
             s,
-            b"Home   Web demo    Back   Up   Down",
+            b"Home   Guide       Back   Up   Down",
             215,
         );
         fb.rect(x, r.y + 36 * s, r.w.saturating_sub(48 * s), 16 * s, 48);
@@ -228,7 +363,22 @@ impl Browser {
             .take(rows)
             .enumerate()
         {
-            fb.text(x, r.y + (59 + n * 10) * s, s, line, 218);
+            let y = r.y + (59 + n * 10) * s;
+            fb.text(x, y, s, line, 218);
+            let start = line.as_ptr().addr() - self.text.as_ptr().addr();
+            for (i, link) in self.links[..self.link_count].iter().enumerate() {
+                let left = start.max(link.start);
+                let right = (start + line.len()).min(link.end);
+                if right > left {
+                    fb.rect(
+                        x + (left - start) * 6 * s,
+                        y + 8 * s,
+                        (right - left) * 6 * s - s,
+                        s,
+                        if self.selected == Some(i) { 245 } else { 150 },
+                    );
+                }
+            }
         }
     }
 }
@@ -261,36 +411,4 @@ fn lines(mut text: &[u8], cols: usize) -> impl Iterator<Item = &[u8]> {
         text = &text[next..];
         Some(line)
     })
-}
-fn render_text(html: &[u8], out: &mut [u8]) -> usize {
-    let mut n = 0;
-    let mut i = 0;
-    while i < html.len() && n < out.len() {
-        if html[i] == b'<'
-            && let Some(end) = html[i..].iter().position(|&c| c == b'>')
-        {
-            let tag = &html[i + 1..i + end];
-            i += end + 1;
-            if (tag.starts_with(b"/") || tag.eq_ignore_ascii_case(b"br"))
-                && n > 0
-                && out[n - 1] != b'\n'
-            {
-                out[n] = b'\n';
-                n += 1;
-            }
-            continue;
-        }
-        let c = html[i];
-        i += 1;
-        if c.is_ascii_whitespace() {
-            if n > 0 && !out[n - 1].is_ascii_whitespace() {
-                out[n] = b' ';
-                n += 1;
-            }
-        } else if c.is_ascii_graphic() {
-            out[n] = c;
-            n += 1;
-        }
-    }
-    n
 }

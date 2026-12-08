@@ -7,16 +7,24 @@ pub enum App {
     Terminal,
     Editor,
     Browser,
+    Calculator,
 }
 
 impl App {
-    pub const ALL: [Self; 4] = [Self::Files, Self::Terminal, Self::Editor, Self::Browser];
+    pub const ALL: [Self; 5] = [
+        Self::Files,
+        Self::Terminal,
+        Self::Editor,
+        Self::Browser,
+        Self::Calculator,
+    ];
     pub fn title(self) -> &'static [u8] {
         match self {
             Self::Files => b"files",
             Self::Terminal => b"terminal",
             Self::Editor => b"text editor",
             Self::Browser => b"browser",
+            Self::Calculator => b"calculator",
         }
     }
 }
@@ -36,8 +44,8 @@ pub struct Window {
 }
 
 pub struct Windows {
-    windows: [Window; 4],
-    order: [App; 4],
+    windows: [Window; 5],
+    order: [App; 5],
     area: Rect,
     minimum: (usize, usize),
 }
@@ -71,6 +79,7 @@ impl Windows {
                 initial(width * 48 / 100, height * 35 / 100, 64, 63),
                 initial(width * 46 / 100, height * 39 / 100, 74, 46),
                 initial(width * 64 / 100, height * 56 / 100, 72, 28),
+                initial(200 * scale, 172 * scale, 22, 56),
             ],
             order: App::ALL,
             area,

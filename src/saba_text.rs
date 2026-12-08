@@ -209,6 +209,15 @@ pub fn layout(html: &[u8], out: &mut [u8], links: &mut [Link; MAX_LINKS]) -> (us
                     out[used] = b'\n';
                     used += 1;
                 }
+                if !end
+                    && [b"h1".as_slice(), b"h2", b"h3"]
+                        .iter()
+                        .any(|tag| name.eq_ignore_ascii_case(tag))
+                    && used < out.len()
+                {
+                    out[used] = 2;
+                    used += 1;
+                }
             }
             Token::Text(mut text) if hidden.is_none() => {
                 while !text.is_empty() && used < out.len() {

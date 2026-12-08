@@ -40,6 +40,9 @@ struct Drag {
     resize: bool,
 }
 
+// The desktop runs on the single foreground loop. Larger modes can draw directly.
+static mut SCENE: [u32; 1920 * 1200] = [0; 1920 * 1200];
+
 pub struct Desktop {
     fb: Framebuffer,
     s: usize,
@@ -425,25 +428,26 @@ impl Desktop {
         history: &[[u8; LINE_LEN]; HISTORY_LEN],
         line: &[u8],
     ) {
-        let fb = self.fb.clipped(damage);
+        let buffered = self.fb.width.saturating_mul(self.fb.height) <= 1920 * 1200;
+        let target = if buffered {
+            Framebuffer {
+                base: core::ptr::addr_of_mut!(SCENE) as usize,
+                stride: self.fb.width,
+                ..self.fb
+            }
+        } else {
+            self.fb
+        };
+        let fb = target.clipped(damage);
         if fb.clip.w == 0 || fb.clip.h == 0 {
             return;
         }
         let s = self.s;
         for y in fb.clip.y..fb.clip.bottom() {
-            let diagonal = (fb.height - y) * fb.width / fb.height;
-            for x in fb.clip.x..fb.clip.right() {
-                let position = x + fb.width - diagonal;
-                let grain = ((x.wrapping_mul(2089) ^ y.wrapping_mul(4217)) >> 2) & 7;
-                let mut gray = 22 + 16 * y.abs_diff(fb.height / 2) / fb.height + grain;
-                if position > fb.width / 2 && position < fb.width * 3 / 2 {
-                    gray += 12;
-                }
-                if position == fb.width / 2 || position == fb.width * 3 / 2 {
-                    gray += 19;
-                }
-                fb.pixel(x, y, gray as u32 * 0x010101);
-            }
+            let tone = 21 + (y * 13 / fb.height) as u8;
+            fb.rect(fb.clip.x, y, fb.clip.w, 1, tone);
+            let ridge = fb.width.saturating_sub(y * fb.width / fb.height);
+            fb.rect(ridge / 2, y, fb.width / 2, 1, tone + 9);
         }
         fb.rect(0, 0, fb.width, 15 * s, 17);
         fb.rect(0, 15 * s, fb.width, 1, 65);
@@ -488,6 +492,9 @@ impl Desktop {
         if self.pointer {
             self.draw_cursor(&fb);
         }
+        if buffered {
+            self.fb.present(&target, fb.clip);
+        }
     }
 
     fn chrome(&self, fb: &Framebuffer, app: App, r: Rect, maximized: bool) {
@@ -495,16 +502,16 @@ impl Desktop {
         if r.w < 50 * s || r.h < 40 * s {
             return;
         }
-        fb.rect(r.x + 3, r.y + 5, r.w, r.h, 19);
-        fb.rect(r.x + 2, r.y, r.w - 4, r.h, 77);
-        fb.rect(r.x, r.y + 2, r.w, r.h - 4, 77);
-        fb.rect(r.x + 1, r.y + 2, r.w - 2, r.h - 4, 25);
-        fb.rect(
-            r.x + 2,
-            r.y + 1,
-            r.w - 4,
-            15 * s,
-            if self.active() == Some(app) { 49 } else { 35 },
+        let radius = if maximized { 0 } else { 7 * s };
+        fb.rounded(Rect::new(r.x + 3, r.y + 5, r.w, r.h), radius, 15);
+        fb.rounded(r, radius, 87);
+        let inside = Rect::new(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
+        fb.rounded(inside, radius.saturating_sub(1), 25);
+        let title = fb.clipped(Rect::new(r.x, r.y, r.w, 16 * s));
+        title.rounded(
+            inside,
+            radius.saturating_sub(1),
+            if self.active() == Some(app) { 54 } else { 39 },
         );
         fb.text(r.x + 7 * s, r.y + 5 * s, s, app.title(), 235);
         fb.text(r.right() - 37 * s, r.y + 5 * s, s, b"-", 186);
@@ -561,8 +568,12 @@ impl Desktop {
         let s = self.s;
         for app in App::ALL {
             let r = self.dock_button(app);
-            fill(fb, r, if self.active() == Some(app) { 67 } else { 38 });
-            frame(fb, r, 86);
+            fb.rounded(r, 6 * s, 91);
+            fb.rounded(
+                Rect::new(r.x + 1, r.y + 1, r.w - 2, r.h - 2),
+                6 * s - 1,
+                if self.active() == Some(app) { 68 } else { 39 },
+            );
             let label: &[u8] = match app {
                 App::Files => b"Files",
                 App::Terminal => b"Terminal",

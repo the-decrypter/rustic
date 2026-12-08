@@ -463,6 +463,15 @@ def verify_pointer(vm, width, height, output):
     top = 16 * scale + 2 + (area_h - win_h) * 38 // 100
     title_x, title_y = left + 18 * scale, top + 6 * scale
     vm.move(title_x - width // 8, title_y - height // 2)
+    time.sleep(0.35)
+    before = vm.screenshot(output / "before-drag.png")
+    vm.left(True)
+    vm.move(48, -22)
+    vm.move(-48, 22)
+    vm.left(False)
+    time.sleep(0.35)
+    if vm.screenshot(output / "after-drag.png") != before:
+        raise RuntimeError("A round-trip window drag changed the framebuffer")
     vm.left(True)
     vm.move(32, -16)
     vm.left(False)

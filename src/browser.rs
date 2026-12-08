@@ -4,15 +4,20 @@ use crate::machine::{self, Key};
 use crate::storage::Storage;
 
 const PORT: u16 = 0x2f8;
-const HOME: &[u8] = br#"<h1>Graphite Library</h1><p>Open a page to start reading.</p><p><a href="rustic:guide">Getting started with Rustic</a></p><p><a href="https://example.org">Example Domain (live web)</a></p><p><a href="https://www.iana.org/domains/reserved">Internet domain names</a></p><p><a href="welcome.txt">Welcome note on this disk</a></p>"#;
+const HOME: &[u8] = br#"<h1>Graphite Library</h1><p>Open a page to start reading.</p><p><a href="rustic:guide">Getting started with Rustic</a></p><p><a href="https://example.org">Example Domain (live web)</a></p><p><a href="https://www.iana.org/domains/reserved">Internet domain names</a></p><p><a href="https://www.python.org/">Python.org (web with images)</a></p><p><a href="welcome.txt">Welcome note on this disk</a></p>"#;
 const GUIDE:&[u8]=br#"<h1>Getting started</h1><p>Click Apps at the top left or choose an app on the shelf.</p><p>Files opens folders and documents. Use Ctrl+F to find a name. Editor saves with Ctrl+S and undoes edits with Ctrl+Z.</p><p>Browser opens underlined links. Ctrl+L opens an address. Use the arrow keys to scroll.</p><p>Calculator works with the mouse or keyboard. Press Enter for the result and C to clear.</p><p><a href="rustic:home">Return to the library</a></p>"#;
 const CAP: usize = 8192;
+const WIRE_CAP: usize = 24576;
+const MAX_WIDTH: usize = 112;
+const MAX_HEIGHT: usize = 72;
 
 pub struct Browser {
     address: [u8; 192],
     len: usize,
     editing: bool,
-    raw: [u8; CAP],
+    raw: [u8; WIRE_CAP],
+    photo: [u8; MAX_WIDTH * MAX_HEIGHT],
+    photo_size: (usize, usize),
     received: usize,
     waiting: bool,
     last_byte: u64,
@@ -33,7 +38,9 @@ impl Browser {
             address: [0; 192],
             len: 0,
             editing: false,
-            raw: [0; CAP],
+            raw: [0; WIRE_CAP],
+            photo: [0; MAX_WIDTH * MAX_HEIGHT],
+            photo_size: (0, 0),
             received: 0,
             waiting: false,
             last_byte: 0,
@@ -62,6 +69,7 @@ impl Browser {
     }
     fn page(&mut self, data: &[u8]) {
         self.waiting = false;
+        self.photo_size = (0, 0);
         self.selected = None;
         self.reveal = false;
         self.editing = false;
@@ -176,7 +184,7 @@ impl Browser {
         machine::out(PORT + 3, 3);
         machine::out(PORT + 2, 7);
         machine::out(PORT + 4, 3);
-        if !send(b"G") || !send(address) || !send(b"\n") {
+        if !send(b"\nG") || !send(address) || !send(b"\n") {
             self.page(b"Web connection unavailable.");
             return;
         }
@@ -199,7 +207,7 @@ impl Browser {
             }
             let byte = machine::input(PORT);
             self.last_byte = machine::ticks();
-            if byte == 0 || self.received == CAP {
+            if byte == 0 || self.received == WIRE_CAP {
                 let mut source = &self.raw[..self.received];
                 if source.first() == Some(&30)
                     && let Some(end) = source.iter().position(|&c| c == b'\n')
@@ -208,6 +216,17 @@ impl Browser {
                     self.len = url.len().min(self.address.len());
                     self.address[..self.len].copy_from_slice(&url[..self.len]);
                     source = &source[end + 1..];
+                }
+                if let Some(boundary) = source.iter().position(|&c| c == 31) {
+                    self.photo_size =
+                        decode_photo(&source[boundary + 1..], &mut self.photo).unwrap_or((0, 0));
+                    source = &source[..boundary];
+                }
+                if self.photo_size.0 != 0 {
+                    machine::log(format_args!(
+                        "browser: image {}x{}\n",
+                        self.photo_size.0, self.photo_size.1
+                    ));
                 }
                 (self.used, self.link_count) =
                     crate::saba_text::layout(source, &mut self.text, &mut self.links);
@@ -292,9 +311,14 @@ impl Browser {
         } else if dy >= 59 && x >= r.x + 7 * s {
             let cols = (r.w.saturating_sub(18 * s) / (6 * s)).max(1);
             let row = (dy - 59) / 10 + self.scroll;
+            let pictures = self.picture_rows();
+            if row > 0 && row <= pictures {
+                return;
+            }
+            let row = if row == 0 { 0 } else { row - pictures };
             let line = lines(&self.text[..self.used], cols).nth(row);
             if let Some(line) = line {
-                let col = (x - r.x - 7 * s) / (6 * s);
+                let col = (x - r.x - 7 * s) / (6 * s) + usize::from(line.first() == Some(&2));
                 if col < line.len() {
                     let offset = line.as_ptr().addr() - self.text.as_ptr().addr() + col;
                     if let Some(index) = self.links[..self.link_count]
@@ -305,6 +329,13 @@ impl Browser {
                     }
                 }
             }
+        }
+    }
+    fn picture_rows(&self) -> usize {
+        if self.photo_size.0 == 0 {
+            0
+        } else {
+            self.photo_size.1.div_ceil(10) + 1
         }
     }
     pub fn fit(&mut self, r: Rect, s: usize) {
@@ -318,6 +349,11 @@ impl Browser {
                 let start = line.as_ptr().addr() - self.text.as_ptr().addr();
                 start + line.len() > offset
             }) {
+                let row = if row == 0 {
+                    0
+                } else {
+                    row + self.picture_rows()
+                };
                 if row < self.scroll {
                     self.scroll = row;
                 } else if row >= self.scroll + rows {
@@ -329,6 +365,7 @@ impl Browser {
         self.scroll = self.scroll.min(
             lines(&self.text[..self.used], cols)
                 .count()
+                .saturating_add(self.picture_rows())
                 .saturating_sub(rows),
         );
     }
@@ -341,7 +378,11 @@ impl Browser {
             b"Home   Guide       Back   Up   Down",
             215,
         );
-        fb.rect(x, r.y + 36 * s, r.w.saturating_sub(48 * s), 16 * s, 48);
+        fb.rounded(
+            Rect::new(x, r.y + 36 * s, r.w.saturating_sub(48 * s), 16 * s),
+            6 * s,
+            47,
+        );
         let cols = (r.w.saturating_sub(62 * s) / (6 * s)).max(1);
         let addr = &self.address[self.len.saturating_sub(cols)..self.len];
         fb.text(
@@ -358,20 +399,63 @@ impl Browser {
         fb.text(r.right() - 30 * s, r.y + 40 * s, s, b"Go", 230);
         let cols = (r.w.saturating_sub(18 * s) / (6 * s)).max(1);
         let rows = r.h.saturating_sub(66 * s) / (10 * s);
-        for (n, line) in lines(&self.text[..self.used], cols)
-            .skip(self.scroll)
-            .take(rows)
-            .enumerate()
-        {
-            let y = r.y + (59 + n * 10) * s;
-            fb.text(x, y, s, line, 218);
+        let view = fb.clipped(Rect::new(
+            x,
+            r.y + 59 * s,
+            r.w.saturating_sub(14 * s),
+            rows * 10 * s,
+        ));
+        let pictures = self.picture_rows();
+        if pictures != 0 {
+            let (w, h) = self.photo_size;
+            let left = x + r.w.saturating_sub(14 * s).saturating_sub(w * s) / 2;
+            // The image shares the page's scroll range, between the title and body.
+            let top = r.y as isize + (70 - 10 * self.scroll as isize) * s as isize;
+            for row in 0..h {
+                let y = top + (row * s) as isize;
+                if y < 0 || y as usize + s <= view.clip.y || y as usize >= view.clip.bottom() {
+                    continue;
+                }
+                for col in 0..w {
+                    let v = self.photo[row * w + col];
+                    let red = u32::from(v >> 5) * 255 / 7;
+                    let green = u32::from((v >> 2) & 7) * 255 / 7;
+                    let blue = u32::from(v & 3) * 255 / 3;
+                    for dy in 0..s {
+                        for dx in 0..s {
+                            view.pixel(
+                                left + col * s + dx,
+                                y as usize + dy,
+                                (red << 16) | (green << 8) | blue,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        for (n, line) in lines(&self.text[..self.used], cols).enumerate() {
+            let row = if n == 0 { 0 } else { n + pictures };
+            if row < self.scroll {
+                continue;
+            }
+            if row - self.scroll >= rows {
+                break;
+            }
+            let y = r.y + (59 + (row - self.scroll) * 10) * s;
+            if n == 0 && !line.is_empty() {
+                view.rect(x, y + 8 * s, r.w.saturating_sub(14 * s), 1, 84);
+            }
+            let heading = line.first() == Some(&2);
+            let label = if heading { &line[1..] } else { line };
+            view.text(x, y, s, label, if heading || n == 0 { 251 } else { 211 });
             let start = line.as_ptr().addr() - self.text.as_ptr().addr();
             for (i, link) in self.links[..self.link_count].iter().enumerate() {
-                let left = start.max(link.start);
+                let content_start = start + usize::from(heading);
+                let left = content_start.max(link.start);
                 let right = (start + line.len()).min(link.end);
                 if right > left {
-                    fb.rect(
-                        x + (left - start) * 6 * s,
+                    view.rect(
+                        x + (left - content_start) * 6 * s,
                         y + 8 * s,
                         (right - left) * 6 * s - s,
                         s,
@@ -381,6 +465,34 @@ impl Browser {
             }
         }
     }
+}
+fn decode_photo(payload: &[u8], out: &mut [u8]) -> Option<(usize, usize)> {
+    fn byte(pair: &[u8]) -> Option<u8> {
+        let [a, b] = pair else {
+            return None;
+        };
+        let nibble = |n| match n {
+            b'0'..=b'9' => Some(n - b'0'),
+            b'a'..=b'f' => Some(n - b'a' + 10),
+            _ => None,
+        };
+        Some(nibble(*a)? * 16 + nibble(*b)?)
+    }
+    let w = usize::from(byte(payload.get(..2)?)?);
+    let h = usize::from(byte(payload.get(2..4)?)?);
+    if w == 0
+        || h == 0
+        || w > MAX_WIDTH
+        || h > MAX_HEIGHT
+        || payload.len() != 4 + w * h * 2
+        || out.len() < w * h
+    {
+        return None;
+    }
+    for (dst, src) in out.iter_mut().zip(payload[4..].chunks_exact(2)) {
+        *dst = byte(src)?;
+    }
+    Some((w, h))
 }
 fn send(data: &[u8]) -> bool {
     for &byte in data {

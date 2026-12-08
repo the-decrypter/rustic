@@ -67,6 +67,34 @@ impl Framebuffer {
         }
     }
 
+    pub fn present(&self, scene: &Self, damage: Rect) {
+        let visible = self.clip.overlap(damage);
+        for y in visible.y..visible.bottom() {
+            let source = (scene.base as *const u32).wrapping_add(y * scene.stride + visible.x);
+            let target = (self.base as *mut u32).wrapping_add(y * self.stride + visible.x);
+            for x in 0..visible.w {
+                // Only present already composited pixels to the device.
+                unsafe { write_volatile(target.add(x), source.add(x).read()) };
+            }
+        }
+    }
+
+    pub fn rounded(&self, r: Rect, radius: usize, shade: u8) {
+        let radius = radius.min(r.w / 2).min(r.h / 2);
+        let visible = self.clip.overlap(r);
+        for y in visible.y..visible.bottom() {
+            let edge = (y - r.y).min(r.bottom() - 1 - y);
+            let mut inset = 0;
+            if edge < radius {
+                let dy = radius - edge;
+                while (radius - inset) * (radius - inset) + dy * dy > radius * radius {
+                    inset += 1;
+                }
+            }
+            self.rect(r.x + inset, y, r.w - 2 * inset, 1, shade);
+        }
+    }
+
     pub fn pixel(&self, x: usize, y: usize, rgb: u32) {
         if !self.clip.contains(x, y) {
             return;

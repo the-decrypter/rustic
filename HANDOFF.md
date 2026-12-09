@@ -1,6 +1,6 @@
 # Rustic Graphite handoff
 
-Graphite v0.41.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, interrupt-driven input, an ELF loader with read-only file access, and a bounded background user task queue.
+Graphite v0.42.0 boots Rustic’s original x86-64 kernel after UEFI handoff and opens Files by default. It can start from a UEFI ISO or a GPT virtual hard disk. The compact system bar and shelf stay visible over the wallpaper. All windows and controls render directly to the framebuffer. Files can copy and move folder trees using the same disk format as v0.2.0. The kernel has its own initial page tables, a legacy interrupt timer, interrupt-driven input, an ELF loader with read-only file access, and a bounded background user task queue.
 
 ## Implementation
 

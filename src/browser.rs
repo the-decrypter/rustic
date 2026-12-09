@@ -15,6 +15,8 @@ pub struct Browser {
     address: [u8; 192],
     len: usize,
     editing: bool,
+    draft: [u8; 192],
+    draft_len: usize,
     raw: [u8; WIRE_CAP],
     photo: [u8; MAX_WIDTH * MAX_HEIGHT],
     photo_size: (usize, usize),
@@ -38,6 +40,8 @@ impl Browser {
             address: [0; 192],
             len: 0,
             editing: false,
+            draft: [0; 192],
+            draft_len: 0,
             raw: [0; WIRE_CAP],
             photo: [0; MAX_WIDTH * MAX_HEIGHT],
             photo_size: (0, 0),
@@ -109,7 +113,7 @@ impl Browser {
         self.load(storage);
     }
     fn remember(&mut self) {
-        if self.len == 0 || self.editing {
+        if self.len == 0 {
             return;
         }
         if self.previous_count > 0
@@ -136,11 +140,21 @@ impl Browser {
         }
     }
     fn edit(&mut self) {
-        if !self.waiting {
-            self.remember();
-            self.len = 0;
+        if !self.waiting && !self.editing {
+            self.draft_len = 0;
             self.editing = true;
         }
+    }
+
+    fn go(&mut self, storage: &Storage) {
+        if self.editing && self.draft_len != 0 {
+            if self.draft[..self.draft_len] != self.address[..self.len] {
+                self.remember();
+            }
+            self.len = self.draft_len;
+            self.address[..self.len].copy_from_slice(&self.draft[..self.len]);
+        }
+        self.load(storage);
     }
     fn load(&mut self, storage: &Storage) {
         self.editing = false;
@@ -249,12 +263,13 @@ impl Browser {
     pub fn key(&mut self, key: Key, storage: &Storage) {
         if self.editing {
             match key {
-                Key::Character(c) if self.len < self.address.len() => {
-                    self.address[self.len] = c;
-                    self.len += 1;
+                Key::Character(c) if self.draft_len < self.draft.len() => {
+                    self.draft[self.draft_len] = c;
+                    self.draft_len += 1;
                 }
-                Key::Backspace => self.len = self.len.saturating_sub(1),
-                Key::Enter => self.load(storage),
+                Key::Backspace => self.draft_len = self.draft_len.saturating_sub(1),
+                Key::Enter => self.go(storage),
+                Key::Escape => self.editing = false,
                 _ => {}
             }
             return;
@@ -269,6 +284,7 @@ impl Browser {
             }
             Key::Enter if self.selected.is_some() => self.follow(self.selected.unwrap(), storage),
             Key::Control(b'l') => self.edit(),
+            Key::Control(b'r') => self.load(storage),
             Key::Home => {
                 self.remember();
                 self.home();
@@ -291,20 +307,20 @@ impl Browser {
             if dx < 41 {
                 self.remember();
                 self.home();
-            } else if dx < 112 {
+            } else if dx < 88 {
                 self.remember();
                 self.address(b"rustic:guide");
                 self.load(storage);
-            } else if dx < 155 {
+            } else if dx < 129 {
                 self.back(storage);
-            } else if dx < 189 {
-                self.key(Key::PageUp, storage);
+            } else if dx < 183 {
+                self.load(storage);
             } else {
-                self.key(Key::PageDown, storage);
+                self.key(if dx < 215 { Key::PageUp } else { Key::PageDown }, storage);
             }
         } else if (36..53).contains(&dy) {
             if x + 34 * s >= r.right() {
-                self.load(storage);
+                self.go(storage);
             } else {
                 self.edit();
             }
@@ -375,7 +391,7 @@ impl Browser {
             x,
             r.y + 23 * s,
             s,
-            b"Home   Guide       Back   Up   Down",
+            b"Home   Guide   Back   Reload   Up   Down",
             215,
         );
         fb.rounded(
@@ -384,7 +400,11 @@ impl Browser {
             47,
         );
         let cols = (r.w.saturating_sub(62 * s) / (6 * s)).max(1);
-        let addr = &self.address[self.len.saturating_sub(cols)..self.len];
+        let addr = if self.editing {
+            &self.draft[self.draft_len.saturating_sub(cols)..self.draft_len]
+        } else {
+            &self.address[self.len.saturating_sub(cols)..self.len]
+        };
         fb.text(
             x + 4 * s,
             r.y + 40 * s,

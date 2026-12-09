@@ -204,6 +204,9 @@ impl Desktop {
                     self.maximize(app);
                 }
             }
+            Key::Escape if self.active() == Some(App::Browser) && self.browser.editing() => {
+                return false;
+            }
             Key::Escape if self.active() != Some(App::Files) || files.prompt().is_none() => {
                 if let Some(app) = self.active() {
                     self.minimize(app);

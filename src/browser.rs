@@ -11,6 +11,52 @@ const WIRE_CAP: usize = 24576;
 const MAX_WIDTH: usize = 112;
 const MAX_HEIGHT: usize = 72;
 
+#[derive(Clone, Copy)]
+struct HistoryEntry {
+    address: [u8; 192],
+    len: usize,
+}
+
+struct History {
+    entries: [HistoryEntry; 8],
+    len: usize,
+}
+
+impl History {
+    const EMPTY: Self = Self {
+        entries: [HistoryEntry {
+            address: [0; 192],
+            len: 0,
+        }; 8],
+        len: 0,
+    };
+
+    fn push(&mut self, entry: HistoryEntry) {
+        if self.len == self.entries.len() {
+            self.entries.rotate_left(1);
+            self.len -= 1;
+        }
+        self.entries[self.len] = entry;
+        self.len += 1;
+    }
+
+    fn pop(&mut self) -> Option<HistoryEntry> {
+        self.len = self.len.checked_sub(1)?;
+        Some(self.entries[self.len])
+    }
+}
+
+// The same bounds position each label and handle its click.
+const TOOLBAR: [(usize, &[u8]); 7] = [
+    (0, b"Home"),
+    (36, b"Guide"),
+    (78, b"Back"),
+    (114, b"Forward"),
+    (168, b"Reload"),
+    (216, b"Up"),
+    (240, b"Down"),
+];
+
 pub struct Browser {
     address: [u8; 192],
     len: usize,
@@ -30,9 +76,8 @@ pub struct Browser {
     link_count: usize,
     selected: Option<usize>,
     reveal: bool,
-    previous: [[u8; 192]; 8],
-    previous_len: [usize; 8],
-    previous_count: usize,
+    previous: History,
+    next: History,
 }
 impl Browser {
     pub fn new() -> Self {
@@ -55,9 +100,8 @@ impl Browser {
             link_count: 0,
             selected: None,
             reveal: false,
-            previous: [[0; 192]; 8],
-            previous_len: [0; 8],
-            previous_count: 0,
+            previous: History::EMPTY,
+            next: History::EMPTY,
         };
         b.home();
         b
@@ -67,8 +111,7 @@ impl Browser {
         self.address[..self.len].copy_from_slice(&s[..self.len]);
     }
     pub fn local(&mut self, name: &[u8], data: &[u8]) {
-        self.remember();
-        self.address(name);
+        self.navigate(name);
         self.page(data);
     }
     fn page(&mut self, data: &[u8]) {
@@ -108,34 +151,34 @@ impl Browser {
         }
         address[used..used + href.len()].copy_from_slice(href);
         used += href.len();
-        self.remember();
-        self.address(&address[..used]);
+        self.navigate(&address[..used]);
         self.load(storage);
     }
-    fn remember(&mut self) {
-        if self.len == 0 {
-            return;
+    fn current_entry(&self) -> HistoryEntry {
+        HistoryEntry {
+            address: self.address,
+            len: self.len,
         }
-        if self.previous_count > 0
-            && self.previous[self.previous_count - 1][..self.previous_len[self.previous_count - 1]]
-                == self.address[..self.len]
-        {
-            return;
-        }
-        if self.previous_count == 8 {
-            self.previous.rotate_left(1);
-            self.previous_len.rotate_left(1);
-            self.previous_count -= 1;
-        }
-        self.previous[self.previous_count] = self.address;
-        self.previous_len[self.previous_count] = self.len;
-        self.previous_count += 1;
     }
-    fn back(&mut self, storage: &Storage) {
-        if self.previous_count > 0 {
-            self.previous_count -= 1;
-            self.address = self.previous[self.previous_count];
-            self.len = self.previous_len[self.previous_count];
+
+    fn navigate(&mut self, address: &[u8]) {
+        if self.address[..self.len] != *address {
+            self.previous.push(self.current_entry());
+            self.next.len = 0;
+            self.address(address);
+        }
+    }
+
+    fn travel(&mut self, forward: bool, storage: &Storage) {
+        let current = self.current_entry();
+        let (from, to) = if forward {
+            (&mut self.next, &mut self.previous)
+        } else {
+            (&mut self.previous, &mut self.next)
+        };
+        if let Some(entry) = from.pop() {
+            to.push(current);
+            self.address(&entry.address[..entry.len]);
             self.load(storage);
         }
     }
@@ -148,11 +191,8 @@ impl Browser {
 
     fn go(&mut self, storage: &Storage) {
         if self.editing && self.draft_len != 0 {
-            if self.draft[..self.draft_len] != self.address[..self.len] {
-                self.remember();
-            }
-            self.len = self.draft_len;
-            self.address[..self.len].copy_from_slice(&self.draft[..self.len]);
+            let draft = self.draft;
+            self.navigate(&draft[..self.draft_len]);
         }
         self.load(storage);
     }
@@ -286,10 +326,11 @@ impl Browser {
             Key::Control(b'l') => self.edit(),
             Key::Control(b'r') => self.load(storage),
             Key::Home => {
-                self.remember();
+                self.navigate(b"rustic:home");
                 self.home();
             }
-            Key::Backspace => self.back(storage),
+            Key::Backspace | Key::Left => self.travel(false, storage),
+            Key::Right => self.travel(true, storage),
             Key::Up => self.scroll = self.scroll.saturating_sub(1),
             Key::Down => self.scroll += 1,
             Key::PageDown => self.scroll += 6,
@@ -304,19 +345,25 @@ impl Browser {
         let dy = (y - r.y) / s;
         let dx = (x - r.x) / s;
         if (19..34).contains(&dy) {
-            if dx < 41 {
-                self.remember();
-                self.home();
-            } else if dx < 88 {
-                self.remember();
-                self.address(b"rustic:guide");
-                self.load(storage);
-            } else if dx < 129 {
-                self.back(storage);
-            } else if dx < 183 {
-                self.load(storage);
-            } else {
-                self.key(if dx < 215 { Key::PageUp } else { Key::PageDown }, storage);
+            if let Some(button) = TOOLBAR
+                .iter()
+                .position(|(start, label)| dx >= *start && dx < start + label.len() * 6 + 10)
+            {
+                match button {
+                    0 => {
+                        self.navigate(b"rustic:home");
+                        self.home();
+                    }
+                    1 => {
+                        self.navigate(b"rustic:guide");
+                        self.load(storage);
+                    }
+                    2 => self.travel(false, storage),
+                    3 => self.travel(true, storage),
+                    4 => self.load(storage),
+                    5 => self.key(Key::PageUp, storage),
+                    _ => self.key(Key::PageDown, storage),
+                }
             }
         } else if (36..53).contains(&dy) {
             if x + 34 * s >= r.right() {
@@ -387,13 +434,15 @@ impl Browser {
     }
     pub fn draw(&self, fb: &Framebuffer, r: Rect, s: usize) {
         let x = r.x + 7 * s;
-        fb.text(
-            x,
-            r.y + 23 * s,
-            s,
-            b"Home   Guide   Back   Reload   Up   Down",
-            215,
-        );
+        for (index, (offset, label)) in TOOLBAR.iter().enumerate() {
+            let shade =
+                if (index == 2 && self.previous.len == 0) || (index == 3 && self.next.len == 0) {
+                    124
+                } else {
+                    215
+                };
+            fb.text(x + offset * s, r.y + 23 * s, s, label, shade);
+        }
         fb.rounded(
             Rect::new(x, r.y + 36 * s, r.w.saturating_sub(48 * s), 16 * s),
             6 * s,

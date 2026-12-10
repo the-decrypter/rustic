@@ -134,24 +134,21 @@ impl Browser {
         }
         let link = self.links[index];
         let href = &link.url[..link.len];
-        let mut address = [0; 192];
-        let mut used = 0;
-        // Host pages provide absolute web links. For disk pages, resolve a sibling in the same folder.
-        if !href.starts_with(b"/")
-            && !href.contains(&b':')
-            && self.address[..self.len].starts_with(b"/")
-            && let Some(i) = self.address[..self.len].iter().rposition(|&c| c == b'/')
+        let current = &self.address[..self.len];
+        let mut resolved = [0; 192];
+        let target = if href.starts_with(b"/")
+            || (!href.contains(&b':')
+                && (current.starts_with(b"/") || storage.file_at(current).is_some()))
         {
-            used = i + 1;
-            address[..used].copy_from_slice(&self.address[..used]);
-        }
-        if used + href.len() > address.len() {
-            self.page(b"Address too long.");
-            return;
-        }
-        address[used..used + href.len()].copy_from_slice(href);
-        used += href.len();
-        self.navigate(&address[..used]);
+            let Some(len) = resolve_disk_link(current, href, &mut resolved) else {
+                self.page(b"Address too long.");
+                return;
+            };
+            &resolved[..len]
+        } else {
+            href
+        };
+        self.navigate(target);
         self.load(storage);
     }
     fn current_entry(&self) -> HistoryEntry {
@@ -535,6 +532,44 @@ impl Browser {
         }
     }
 }
+// Resolve against the document's directory. Parent components cannot cross the disk root.
+fn resolve_disk_link(document: &[u8], link: &[u8], out: &mut [u8; 192]) -> Option<usize> {
+    let directory = if link.starts_with(b"/") {
+        &[][..]
+    } else {
+        document
+            .iter()
+            .rposition(|&byte| byte == b'/')
+            .map_or(&[][..], |end| &document[..end])
+    };
+    let mut len = 0;
+    for part in directory
+        .split(|&b| b == b'/')
+        .chain(link.split(|&b| b == b'/'))
+    {
+        match part {
+            b"" | b"." => {}
+            b".." => {
+                len = out[..len].iter().rposition(|&b| b == b'/').unwrap_or(0);
+            }
+            _ => {
+                let end = len + 1 + part.len();
+                if end > out.len() {
+                    return None;
+                }
+                out[len] = b'/';
+                out[len + 1..end].copy_from_slice(part);
+                len = end;
+            }
+        }
+    }
+    if len == 0 {
+        out[0] = b'/';
+        len = 1;
+    }
+    Some(len)
+}
+
 fn decode_photo(payload: &[u8], out: &mut [u8]) -> Option<(usize, usize)> {
     fn byte(pair: &[u8]) -> Option<u8> {
         let [a, b] = pair else {

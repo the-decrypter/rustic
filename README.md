@@ -4,10 +4,10 @@ Rustic is an independent x86-64 UEFI operating system project. Graphite runs a n
 
 ## Run on Windows with Oracle VirtualBox
 
-Download the ISO and `setup-rustic-virtualbox.ps1` from the [Graphite v0.43.0 release](https://github.com/the-decrypter/rustic/releases/tag/v0.43.0). Save them in the same folder and run this command from PowerShell on a Windows PC with VirtualBox installed. Omit `-Start` to configure the VM without opening it.
+Download the ISO and `setup-rustic-virtualbox.ps1` from the [Graphite v0.44.0 release](https://github.com/the-decrypter/rustic/releases/tag/v0.44.0). Save them in the same folder and run this command from PowerShell on a Windows PC with VirtualBox installed. Omit `-Start` to configure the VM without opening it.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-rustic-virtualbox.ps1 -Iso .\rustic-graphite-v0.43.0-x86_64.iso -Start
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-rustic-virtualbox.ps1 -Iso .\rustic-graphite-v0.44.0-x86_64.iso -Start
 ```
 
 The script creates `Rustic Graphite` with 256 MiB RAM, 64-bit EFI, VBoxSVGA, a PS/2 keyboard and mouse, and an IDE controller. It attaches the ISO as the secondary master DVD and creates a small Rustic VDI on the primary master port. The VDI keeps saved files across boots. Use `-SessionOnly` to boot without it or `-Name` to create another VM alongside an existing one. [Oracle VirtualBox VM configuration](https://docs.oracle.com/en/virtualization/virtualbox/7.2/user/working-with-vms.html)
@@ -17,14 +17,14 @@ For manual setup, create an `Other/Unknown (64-bit)` VM with EFI enabled, VBoxSV
 To boot from a virtual hard disk, extract the release’s boot image archive next to the setup script. The script converts the raw GPT image to a boot VDI and attaches it separately from the writable Rustic data VDI. No virtual DVD is needed.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-rustic-virtualbox.ps1 -BootDisk .\rustic-graphite-v0.43.0-boot.img -Name 'Rustic Disk Boot' -Start
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-rustic-virtualbox.ps1 -BootDisk .\rustic-graphite-v0.44.0-boot.img -Name 'Rustic Disk Boot' -Start
 ```
 
 ## Use the browser on Windows
 
 Click **Apps** at the top left for the app launcher. Ctrl+Space opens it from the keyboard. Choose with the arrow keys and Enter. Calculator supports the keyboard and a mouse keypad, percentages, and decimals. Ctrl+K opens it.
 
-Click **Browser** on the shelf or press Ctrl+B. Click the address field or press Ctrl+L, enter a local HTML file or a public web address, then press Enter. Click an underlined link, or select it with Tab and open it with Enter. Use Back and Forward or the left and right arrow keys to revisit pages. Reload or Ctrl+R refreshes the current page. Use Up, Down, or the page keys to scroll. Escape cancels address entry and keeps the current page open. Files opens .html and .htm documents directly. Editor on the shelf opens your last document or creates Notes.txt.
+Click **Browser** on the shelf or press Ctrl+B. Click the address field or press Ctrl+L, enter a local HTML file or a public web address, then press Enter. Click an underlined link, or select it with Tab and open it with Enter. Use Back and Forward or the left and right arrow keys to revisit pages. Reload or Ctrl+R refreshes the current page. Use Up, Down, or the page keys to scroll. Escape cancels address entry and keeps the current page open. Files opens .html and .htm documents directly. Links in disk documents can use ./ to name a file in the current folder, ../ to reach a parent folder, or / to start at the root. Editor on the shelf opens your last document or creates Notes.txt.
 
 The browser draws the page inside Rustic. The Windows helper fetches HTTP and HTTPS through a VirtualBox serial pipe. Start the powered-off VM with the following command from the source checkout to enable live pages. Requires Python 3, curl.exe, and VirtualBox on Windows. Keep browser_image.ps1 alongside browser_bridge.py.
 
@@ -94,7 +94,7 @@ From the unpacked source, use the host packager to make an ELF from the included
 ```powershell
 py .\tools\make_user_elf.py --hex .\examples\hello.hex .\hello.elf
 py .\tools\make_data_disk.py .\program-data.raw --file "projects/hello.elf=.\hello.elf"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\virtualbox.ps1 -Iso .\rustic-graphite-v0.43.0-x86_64.iso -DataImage .\program-data.raw -Name 'Rustic Programs' -Start
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\virtualbox.ps1 -Iso .\rustic-graphite-v0.44.0-x86_64.iso -DataImage .\program-data.raw -Name 'Rustic Programs' -Start
 ```
 
 In the guest, open `projects/hello.elf` from Files or run `exec projects/hello.elf` in Terminal. It prints `hello from Windows` and exits with code 45. To package your own code, pass a flat x86-64 binary to `make_user_elf.py` without `--hex`. The packager accepts an entry offset and optional initial data. See the handoff for the address layout and syscall ABI. The data image tool accepts repeated `--file` arguments and creates directories for their destination paths. Both tools require a new output file.

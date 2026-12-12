@@ -76,6 +76,7 @@ pub struct Browser {
     link_count: usize,
     selected: Option<usize>,
     reveal: bool,
+    anchor: Option<usize>,
     previous: History,
     next: History,
 }
@@ -100,6 +101,7 @@ impl Browser {
             link_count: 0,
             selected: None,
             reveal: false,
+            anchor: None,
             previous: History::EMPTY,
             next: History::EMPTY,
         };
@@ -115,14 +117,18 @@ impl Browser {
         self.page(data);
     }
     fn page(&mut self, data: &[u8]) {
+        self.page_at(data, b"");
+    }
+
+    fn page_at(&mut self, data: &[u8], fragment: &[u8]) {
         self.waiting = false;
         self.photo_size = (0, 0);
         self.selected = None;
         self.reveal = false;
         self.editing = false;
         self.scroll = 0;
-        (self.used, self.link_count) =
-            crate::saba_text::layout(data, &mut self.text, &mut self.links);
+        (self.used, self.link_count, self.anchor) =
+            crate::saba_text::layout(data, &mut self.text, &mut self.links, fragment);
     }
     fn home(&mut self) {
         self.address(b"rustic:home");
@@ -134,17 +140,32 @@ impl Browser {
         }
         let link = self.links[index];
         let href = &link.url[..link.len];
-        let current = &self.address[..self.len];
+        let (current, _) = split_fragment(&self.address[..self.len]);
+        let (file, fragment) = split_fragment(href);
         let mut resolved = [0; 192];
         let target = if href.starts_with(b"/")
-            || (!href.contains(&b':')
+            || (!file.contains(&b':')
                 && (current.starts_with(b"/") || storage.file_at(current).is_some()))
         {
-            let Some(len) = resolve_disk_link(current, href, &mut resolved) else {
+            let len = if file.is_empty() {
+                resolved[..current.len()].copy_from_slice(current);
+                Some(current.len())
+            } else {
+                resolve_disk_link(current, file, &mut resolved)
+            };
+            let Some(len) =
+                len.filter(|&len| fragment.is_empty() || len + fragment.len() < resolved.len())
+            else {
                 self.page(b"Address too long.");
                 return;
             };
-            &resolved[..len]
+            if fragment.is_empty() {
+                &resolved[..len]
+            } else {
+                resolved[len] = b'#';
+                resolved[len + 1..len + 1 + fragment.len()].copy_from_slice(fragment);
+                &resolved[..len + 1 + fragment.len()]
+            }
         } else {
             href
         };
@@ -212,8 +233,11 @@ impl Browser {
             self.home();
             return;
         }
-        if let Some(data) = storage.file_at(address) {
-            self.page(data);
+        // Copy the address so the fragment can be borrowed while updating the document.
+        let local_address = self.address;
+        let (path, fragment) = split_fragment(&local_address[..self.len]);
+        if let Some(data) = storage.file_at(path) {
+            self.page_at(data, fragment);
             machine::log(format_args!(
                 "browser: opened local file ({} bytes)\n",
                 data.len()
@@ -279,8 +303,8 @@ impl Browser {
                         self.photo_size.0, self.photo_size.1
                     ));
                 }
-                (self.used, self.link_count) =
-                    crate::saba_text::layout(source, &mut self.text, &mut self.links);
+                (self.used, self.link_count, self.anchor) =
+                    crate::saba_text::layout(source, &mut self.text, &mut self.links, b"");
                 self.waiting = false;
                 machine::log(format_args!("browser: received {} bytes\n", self.received));
                 return true;
@@ -401,6 +425,13 @@ impl Browser {
     pub fn fit(&mut self, r: Rect, s: usize) {
         let cols = (r.w.saturating_sub(18 * s) / (6 * s)).max(1);
         let rows = (r.h.saturating_sub(66 * s) / (10 * s)).max(1);
+        if let Some(offset) = self.anchor.take()
+            && let Some(row) = lines(&self.text[..self.used], cols).position(|line| {
+                line.as_ptr().addr() - self.text.as_ptr().addr() + line.len() > offset
+            })
+        {
+            self.scroll = row;
+        }
         if self.reveal
             && let Some(index) = self.selected
         {
@@ -532,6 +563,13 @@ impl Browser {
         }
     }
 }
+fn split_fragment(address: &[u8]) -> (&[u8], &[u8]) {
+    address
+        .iter()
+        .position(|&byte| byte == b'#')
+        .map_or((address, &[][..]), |i| (&address[..i], &address[i + 1..]))
+}
+
 // Resolve against the document's directory. Parent components cannot cross the disk root.
 fn resolve_disk_link(document: &[u8], link: &[u8], out: &mut [u8; 192]) -> Option<usize> {
     let directory = if link.starts_with(b"/") {

@@ -61,6 +61,9 @@ pub struct Browser {
     address: [u8; 192],
     len: usize,
     editing: bool,
+    finding: bool,
+    searched: bool,
+    hit: Option<usize>,
     draft: [u8; 192],
     draft_len: usize,
     raw: [u8; WIRE_CAP],
@@ -86,6 +89,9 @@ impl Browser {
             address: [0; 192],
             len: 0,
             editing: false,
+            finding: false,
+            searched: false,
+            hit: None,
             draft: [0; 192],
             draft_len: 0,
             raw: [0; WIRE_CAP],
@@ -123,6 +129,8 @@ impl Browser {
     fn page_at(&mut self, data: &[u8], fragment: &[u8]) {
         self.waiting = false;
         self.photo_size = (0, 0);
+        self.finding = false;
+        self.hit = None;
         self.selected = None;
         self.reveal = false;
         self.editing = false;
@@ -201,6 +209,8 @@ impl Browser {
         }
     }
     fn edit(&mut self) {
+        self.finding = false;
+        self.hit = None;
         if !self.waiting && !self.editing {
             self.draft_len = 0;
             self.editing = true;
@@ -271,6 +281,32 @@ impl Browser {
     pub fn editing(&self) -> bool {
         self.editing
     }
+
+    pub fn finding(&self) -> bool {
+        self.finding
+    }
+
+    fn find_next(&mut self) {
+        let query = &self.draft[..self.draft_len];
+        if query.is_empty() {
+            return;
+        }
+        let text = &self.text[..self.used];
+        let start = self.hit.map_or(0, |last| last + 1);
+        self.hit = text
+            .windows(query.len())
+            .enumerate()
+            .skip(start)
+            .chain(text.windows(query.len()).enumerate().take(start))
+            .find_map(|(index, window)| window.eq_ignore_ascii_case(query).then_some(index));
+        self.searched = true;
+        self.anchor = self.hit;
+        if let Some(offset) = self.hit {
+            machine::log(format_args!("browser: found text at {offset}\n"));
+        } else {
+            machine::log(format_args!("browser: no match\n"));
+        }
+    }
     pub fn poll(&mut self) -> bool {
         if !self.waiting {
             return false;
@@ -322,6 +358,29 @@ impl Browser {
         false
     }
     pub fn key(&mut self, key: Key, storage: &Storage) {
+        if self.finding {
+            match key {
+                Key::Enter | Key::Control(b'f') => self.find_next(),
+                Key::Escape => {
+                    self.finding = false;
+                    self.hit = None;
+                }
+                Key::Control(b'l') => self.edit(),
+                Key::Character(c) if self.draft_len < self.draft.len() => {
+                    self.draft[self.draft_len] = c;
+                    self.draft_len += 1;
+                    self.hit = None;
+                    self.searched = false;
+                }
+                Key::Backspace => {
+                    self.draft_len = self.draft_len.saturating_sub(1);
+                    self.hit = None;
+                    self.searched = false;
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.editing {
             match key {
                 Key::Character(c) if self.draft_len < self.draft.len() => {
@@ -345,6 +404,12 @@ impl Browser {
             }
             Key::Enter if self.selected.is_some() => self.follow(self.selected.unwrap(), storage),
             Key::Control(b'l') => self.edit(),
+            Key::Control(b'f') => {
+                self.finding = true;
+                self.draft_len = 0;
+                self.searched = false;
+                self.hit = None;
+            }
             Key::Control(b'r') => self.load(storage),
             Key::Home => {
                 self.navigate(b"rustic:home");
@@ -388,8 +453,12 @@ impl Browser {
             }
         } else if (36..53).contains(&dy) {
             if x + 34 * s >= r.right() {
-                self.go(storage);
-            } else {
+                if self.finding {
+                    self.find_next();
+                } else {
+                    self.go(storage);
+                }
+            } else if !self.finding {
                 self.edit();
             }
         } else if dy >= 59 && x >= r.x + 7 * s {
@@ -430,7 +499,11 @@ impl Browser {
                 line.as_ptr().addr() - self.text.as_ptr().addr() + line.len() > offset
             })
         {
-            self.scroll = row;
+            self.scroll = if row == 0 {
+                0
+            } else {
+                row + self.picture_rows()
+            };
         }
         if self.reveal
             && let Some(index) = self.selected
@@ -477,7 +550,7 @@ impl Browser {
             47,
         );
         let cols = (r.w.saturating_sub(62 * s) / (6 * s)).max(1);
-        let addr = if self.editing {
+        let addr = if self.editing || self.finding {
             &self.draft[self.draft_len.saturating_sub(cols)..self.draft_len]
         } else {
             &self.address[self.len.saturating_sub(cols)..self.len]
@@ -486,14 +559,23 @@ impl Browser {
             x + 4 * s,
             r.y + 40 * s,
             s,
-            if self.editing && addr.is_empty() {
+            if self.finding && addr.is_empty() {
+                b"Find in page..."
+            } else if self.editing && addr.is_empty() {
                 b"Type address..."
             } else {
                 addr
             },
             230,
         );
-        fb.text(r.right() - 30 * s, r.y + 40 * s, s, b"Go", 230);
+        let action: &[u8] = if !self.finding {
+            b"Go"
+        } else if self.searched && self.hit.is_none() {
+            b"None"
+        } else {
+            b"Next"
+        };
+        fb.text(r.right() - 30 * s, r.y + 40 * s, s, action, 230);
         let cols = (r.w.saturating_sub(18 * s) / (6 * s)).max(1);
         let rows = r.h.saturating_sub(66 * s) / (10 * s);
         let view = fb.clipped(Rect::new(
@@ -544,10 +626,23 @@ impl Browser {
             }
             let heading = line.first() == Some(&2);
             let label = if heading { &line[1..] } else { line };
-            view.text(x, y, s, label, if heading || n == 0 { 251 } else { 211 });
             let start = line.as_ptr().addr() - self.text.as_ptr().addr();
+            let content_start = start + usize::from(heading);
+            if let Some(hit) = self.hit {
+                let left = content_start.max(hit);
+                let right = (start + line.len()).min(hit + self.draft_len);
+                if left < right {
+                    view.rect(
+                        x + (left - content_start) * 6 * s,
+                        y,
+                        (right - left) * 6 * s,
+                        8 * s,
+                        91,
+                    );
+                }
+            }
+            view.text(x, y, s, label, if heading || n == 0 { 251 } else { 211 });
             for (i, link) in self.links[..self.link_count].iter().enumerate() {
-                let content_start = start + usize::from(heading);
                 let left = content_start.max(link.start);
                 let right = (start + line.len()).min(link.end);
                 if right > left {

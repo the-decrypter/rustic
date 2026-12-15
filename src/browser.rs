@@ -286,19 +286,28 @@ impl Browser {
         self.finding
     }
 
-    fn find_next(&mut self) {
+    fn find_match(&mut self, forward: bool) {
         let query = &self.draft[..self.draft_len];
         if query.is_empty() {
             return;
         }
         let text = &self.text[..self.used];
-        let start = self.hit.map_or(0, |last| last + 1);
-        self.hit = text
+        let matches = text
             .windows(query.len())
             .enumerate()
-            .skip(start)
-            .chain(text.windows(query.len()).enumerate().take(start))
-            .find_map(|(index, window)| window.eq_ignore_ascii_case(query).then_some(index));
+            .filter_map(|(index, window)| window.eq_ignore_ascii_case(query).then_some(index));
+        self.hit = if forward {
+            matches
+                .clone()
+                .find(|&index| self.hit.is_none_or(|last| index > last))
+                .or_else(|| matches.clone().next())
+        } else {
+            matches
+                .clone()
+                .rev()
+                .find(|&index| self.hit.is_none_or(|last| index < last))
+                .or_else(|| matches.clone().next_back())
+        };
         self.searched = true;
         self.anchor = self.hit;
         if let Some(offset) = self.hit {
@@ -360,7 +369,8 @@ impl Browser {
     pub fn key(&mut self, key: Key, storage: &Storage) {
         if self.finding {
             match key {
-                Key::Enter | Key::Control(b'f') => self.find_next(),
+                Key::Enter | Key::Down | Key::Control(b'f') => self.find_match(true),
+                Key::Up => self.find_match(false),
                 Key::Escape => {
                     self.finding = false;
                     self.hit = None;
@@ -452,13 +462,13 @@ impl Browser {
                 }
             }
         } else if (36..53).contains(&dy) {
-            if x + 34 * s >= r.right() {
-                if self.finding {
-                    self.find_next();
-                } else {
-                    self.go(storage);
+            if self.finding {
+                if x >= r.right().saturating_sub(66 * s) {
+                    self.find_match(x >= r.right().saturating_sub(34 * s));
                 }
-            } else if !self.finding {
+            } else if x + 34 * s >= r.right() {
+                self.go(storage);
+            } else {
                 self.edit();
             }
         } else if dy >= 59 && x >= r.x + 7 * s {
@@ -544,12 +554,18 @@ impl Browser {
                 };
             fb.text(x + offset * s, r.y + 23 * s, s, label, shade);
         }
+        let field_margin = if self.finding { 76 } else { 48 };
         fb.rounded(
-            Rect::new(x, r.y + 36 * s, r.w.saturating_sub(48 * s), 16 * s),
+            Rect::new(
+                x,
+                r.y + 36 * s,
+                r.w.saturating_sub(field_margin * s),
+                16 * s,
+            ),
             6 * s,
             47,
         );
-        let cols = (r.w.saturating_sub(62 * s) / (6 * s)).max(1);
+        let cols = (r.w.saturating_sub((field_margin + 14) * s) / (6 * s)).max(1);
         let addr = if self.editing || self.finding {
             &self.draft[self.draft_len.saturating_sub(cols)..self.draft_len]
         } else {
@@ -568,14 +584,15 @@ impl Browser {
             },
             230,
         );
-        let action: &[u8] = if !self.finding {
-            b"Go"
+        let controls_y = r.y + 40 * s;
+        if !self.finding {
+            fb.text(r.right() - 30 * s, controls_y, s, b"Go", 230);
         } else if self.searched && self.hit.is_none() {
-            b"None"
+            fb.text(r.right() - 62 * s, controls_y, s, b"No match", 175);
         } else {
-            b"Next"
-        };
-        fb.text(r.right() - 30 * s, r.y + 40 * s, s, action, 230);
+            fb.text(r.right() - 62 * s, controls_y, s, b"Prev", 230);
+            fb.text(r.right() - 30 * s, controls_y, s, b"Next", 230);
+        }
         let cols = (r.w.saturating_sub(18 * s) / (6 * s)).max(1);
         let rows = r.h.saturating_sub(66 * s) / (10 * s);
         let view = fb.clipped(Rect::new(

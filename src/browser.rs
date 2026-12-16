@@ -1,5 +1,8 @@
 //! Native fixed-width browser backed by the SaBA reader in saba_text.rs.
+use core::fmt::Write;
+
 use crate::framebuffer::{Framebuffer, Rect};
+use crate::graphite::Line;
 use crate::machine::{self, Key};
 use crate::storage::Storage;
 
@@ -64,6 +67,8 @@ pub struct Browser {
     finding: bool,
     searched: bool,
     hit: Option<usize>,
+    hit_position: usize,
+    hit_total: usize,
     draft: [u8; 192],
     draft_len: usize,
     raw: [u8; WIRE_CAP],
@@ -92,6 +97,8 @@ impl Browser {
             finding: false,
             searched: false,
             hit: None,
+            hit_position: 0,
+            hit_total: 0,
             draft: [0; 192],
             draft_len: 0,
             raw: [0; WIRE_CAP],
@@ -311,7 +318,16 @@ impl Browser {
         self.searched = true;
         self.anchor = self.hit;
         if let Some(offset) = self.hit {
+            let mut position = 0;
+            let mut total = 0;
+            for match_offset in matches {
+                total += 1;
+                position += usize::from(match_offset <= offset);
+            }
+            self.hit_position = position;
+            self.hit_total = total;
             machine::log(format_args!("browser: found text at {offset}\n"));
+            machine::log(format_args!("browser: match {position}/{total}\n"));
         } else {
             machine::log(format_args!("browser: no match\n"));
         }
@@ -555,17 +571,34 @@ impl Browser {
             fb.text(x + offset * s, r.y + 23 * s, s, label, shade);
         }
         let field_margin = if self.finding { 76 } else { 48 };
-        fb.rounded(
-            Rect::new(
-                x,
-                r.y + 36 * s,
-                r.w.saturating_sub(field_margin * s),
-                16 * s,
-            ),
-            6 * s,
-            47,
+        let field = Rect::new(
+            x,
+            r.y + 36 * s,
+            r.w.saturating_sub(field_margin * s),
+            16 * s,
         );
-        let cols = (r.w.saturating_sub((field_margin + 14) * s) / (6 * s)).max(1);
+        fb.rounded(field, 6 * s, 47);
+        let mut count = [0; 12];
+        let count_len = if self.finding && self.hit.is_some() {
+            let mut label = Line {
+                remaining: &mut count,
+            };
+            let _ = write!(label, "{}/{}", self.hit_position, self.hit_total);
+            12 - label.remaining.len()
+        } else {
+            0
+        };
+        let mut cols = (field.w.saturating_sub(14 * s) / (6 * s)).max(1);
+        if count_len != 0 {
+            cols = cols.saturating_sub(count_len + 1);
+            fb.text(
+                field.right().saturating_sub((4 + 6 * count_len) * s),
+                r.y + 40 * s,
+                s,
+                &count[..count_len],
+                190,
+            );
+        }
         let addr = if self.editing || self.finding {
             &self.draft[self.draft_len.saturating_sub(cols)..self.draft_len]
         } else {
@@ -575,7 +608,7 @@ impl Browser {
             x + 4 * s,
             r.y + 40 * s,
             s,
-            if self.finding && addr.is_empty() {
+            if self.finding && self.draft_len == 0 {
                 b"Find in page..."
             } else if self.editing && addr.is_empty() {
                 b"Type address..."
